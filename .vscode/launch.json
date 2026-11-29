@@ -1,0 +1,36 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Chart Extraction · Python local",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.main",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env.local",
+      "env": {
+        "CHART_LOG_LEVEL": "DEBUG",
+        "CHART_CACHE_ENABLED": "false",
+        "PATH": "${env:PATH}:${workspaceFolder}/scripts/ocr"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Chart Extraction · Gọi MCP trực tiếp",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": [
+        "-q",
+        "--log-cli-level=INFO",
+        "tests/test_mcp.py::test_chart_number_and_pdf_from_chat_branch"
+      ],
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

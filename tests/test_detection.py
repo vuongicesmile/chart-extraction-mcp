@@ -22,8 +22,9 @@ def test_detects_vector_bar_chart_at_one_based_page():
         assert detect(page, text_lines(page)) == found
 
 
-def test_detects_embedded_bar_chart():
-    with open_pdf(bar_pdf(raster=True)) as doc:
+@pytest.mark.parametrize("grid", [False, True])
+def test_detects_embedded_bar_chart(grid):
+    with open_pdf(bar_pdf(raster=True, grid=grid)) as doc:
         page = doc[0]
         [chart] = detect(page, text_lines(page))
         assert chart.reference.kind == "bar"

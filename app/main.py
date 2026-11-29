@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -35,7 +36,16 @@ def create_app(settings: Settings | None = None, transport=None):
     )
     mcp = FastMCP(
         "Chart Extraction",
-        instructions="Read and cite on-demand bar and pie charts from Open WebUI PDFs.",
+        instructions=(
+            "When the user asks about data in a chart in an attached PDF, always call "
+            "extract_chart before answering, even if the retrieved PDF text has no chart data. "
+            "For 'Chart 1' or 'Biểu đồ 1', call extract_chart with chart_number=1. "
+            "The tool can locate the PDF from the chat, so do not ask the user for an ID or page. "
+            "For questions asking what data the chart contains, copy each row from the tool's "
+            "display_values as a bullet. Keep each label paired with its value, unit, and "
+            "approximation mark. Always finish with a Markdown link to the exact source.url "
+            "and mention source.page. Answer in Vietnamese when the user's question is Vietnamese."
+        ),
         json_response=True,
         stateless_http=True,
         transport_security=security,
@@ -89,7 +99,8 @@ def create_app(settings: Settings | None = None, transport=None):
 
     @asynccontextmanager
     async def app_lifespan(current_app):
-        await asyncio.to_thread(service.cache.initialize)
+        if settings.chart_cache_enabled:
+            await asyncio.to_thread(service.cache.initialize)
         async with http, previous_lifespan(current_app):
             yield
 
@@ -101,6 +112,12 @@ def create_app(settings: Settings | None = None, transport=None):
 if __name__ == "__main__":
     import uvicorn
 
+    settings = Settings()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("app").setLevel(settings.chart_log_level)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     uvicorn.run(
-        create_app(), host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8765"))
+        create_app(settings),
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "8765")),
     )

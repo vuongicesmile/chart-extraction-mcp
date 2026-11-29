@@ -1,11 +1,14 @@
+import io
 import shutil
 
 import pytest
 from conftest import bar_pdf
+from PIL import Image, ImageDraw
 
-from app.services.chart_detector import detect
+from app.schemas.chart import ChartContext, ChartReference
+from app.services.chart_detector import DetectedChart, detect
 from app.services.chart_extractor import read_bars, read_raster
-from app.services.pdf_parser import open_pdf, render, text_lines
+from app.services.pdf_parser import TextLine, open_pdf, render, text_lines
 
 
 @pytest.mark.parametrize(
@@ -43,14 +46,63 @@ def test_does_not_invent_values_without_labels_or_scale(sample_pdf):
     assert all(point.value is None for point in data.values)
 
 
+@pytest.mark.parametrize("has_legend", (True, False))
+def test_grouped_raster_bars_require_a_verified_legend(monkeypatch, has_legend):
+    image = Image.new("RGB", (320, 180), "white")
+    draw = ImageDraw.Draw(image)
+    blue, orange = (20, 90, 180), (250, 120, 10)
+    lines = []
+    for x, top, color, value in [
+        (40, 80, blue, "42"),
+        (60, 90, orange, "38"),
+        (130, 55, blue, "71"),
+        (150, 65, orange, "65"),
+    ]:
+        draw.rectangle((x, top, x + 19, 139), fill=color)
+        lines.append(TextLine(value, (x + 6, top - 9, x + 14, top - 2), 7, False))
+    lines.extend(
+        [
+            TextLine("2022", (47, 144, 72, 153), 9, False),
+            TextLine("2024", (137, 144, 162, 153), 9, False),
+        ]
+    )
+    if has_legend:
+        for name, y, color in [("Bắc", 20, blue), ("Nam", 32, orange)]:
+            draw.rectangle((248, y - 2, 266, y + 2), fill=color)
+            lines.append(TextLine(name, (270, y - 4, 286, y + 4), 8, False))
+    monkeypatch.setattr("app.services.chart_extractor.ocr_chart_labels", lambda *_: lines)
+    monkeypatch.setattr("app.services.chart_extractor.ocr_tile", lambda *_: "")
+    bbox = (0, 0, 320, 180)
+    context = ChartContext(caption="Hình 2. Doanh thu (tỷ đồng)")
+    chart = DetectedChart(
+        ChartReference(chart_id="test", page=3, bbox=bbox, kind="bar"), bbox, (), context
+    )
+    png = io.BytesIO()
+    image.save(png, format="PNG")
+    result = read_raster(chart, png.getvalue(), "vie+eng")
+    if has_legend:
+        assert result.status == "ok"
+        assert result.display_values() == [
+            "2022 (Bắc): 42 tỷ đồng",
+            "2022 (Nam): 38 tỷ đồng",
+            "2024 (Bắc): 71 tỷ đồng",
+            "2024 (Nam): 65 tỷ đồng",
+        ]
+    else:
+        assert result.status == "unsupported"
+        assert result.values == []
+
+
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="Requires Tesseract")
-def test_ocr_reads_raster_chart():
-    with open_pdf(bar_pdf(raster=True)) as doc:
+@pytest.mark.parametrize("grid", [False, True])
+def test_ocr_reads_raster_chart(grid):
+    with open_pdf(bar_pdf(raster=True, grid=grid)) as doc:
         page = doc[0]
         [chart] = detect(page, text_lines(page))
         result = read_raster(chart, render(page, chart.reference.bbox), "eng")
     assert result.status == "ok"
     assert [point.value for point in result.values] == pytest.approx([25, 50, 75], abs=2)
+    assert result.unit == "USD"
 
 
 def test_vision_validates_values_and_rejects_non_bar_charts():

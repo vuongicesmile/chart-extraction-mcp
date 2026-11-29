@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from threading import Lock
+from time import perf_counter
 from uuid import UUID
 
 import httpx
@@ -17,7 +19,12 @@ from app.services.pie_chart import read_pie
 from app.settings import Settings
 
 CHART_ID = re.compile(r"p([1-9]\d{0,6})-[a-f0-9]{16}")
-EXTRACTOR_VERSION = "5"
+CHART_NUMBER = re.compile(
+    r"\b(?:chart|fig(?:ure)?\.?|biểu\s+đồ|hình)\s*(?:số\s*|#\s*)?([1-9][0-9]{0,8})\b(?!\.\d)",
+    re.IGNORECASE,
+)
+EXTRACTOR_VERSION = "7"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -50,6 +57,9 @@ def locate(
         page = page_at(pdf, number)
         lines = text_lines(page)
         charts = detect(page, lines, vision_enabled)
+        logger.info(
+            "chart.scan: PyMuPDF quét trang %d, tìm thấy %d vùng biểu đồ.", number, len(charts)
+        )
         if chart_id is not None:
             charts = [chart for chart in charts if chart.reference.chart_id == chart_id]
         if not charts:
@@ -62,6 +72,57 @@ def locate(
             )
         chart = charts[0]
         return LocatedChart(chart, lines)
+
+
+def locate_number(
+    document: ResolvedPDF, ordinal: int, limit: int, vision_enabled: bool
+) -> LocatedChart:
+    seen = 0
+    positional_match = None
+    with open_pdf(document.content) as pdf:
+        last = min(pdf.page_count, limit)
+        for number in range(1, last + 1):
+            page = page_at(pdf, number)
+            lines = text_lines(page)
+            # detect() dùng trang PDF và dòng chữ để trả vùng, loại và chú thích từng biểu đồ.
+            charts = detect(page, lines, vision_enabled)
+            logger.info(
+                "chart.scan: PyMuPDF quét trang %d, tìm thấy %d vùng biểu đồ.", number, len(charts)
+            )
+            logger.debug("chart.scan: Trích %d dòng chữ PDF ở trang %d.", len(lines), number)
+            for chart in charts:
+                seen += 1
+                caption = CHART_NUMBER.match(chart.context.caption or "")
+                logger.debug(
+                    "chart.match: Xét %s, thứ tự %d, số trong chú thích %s.",
+                    chart.reference.chart_id,
+                    seen,
+                    caption[1] if caption else "không có",
+                )
+                if caption and int(caption[1]) == ordinal:
+                    logger.info(
+                        "chart.match: Chú thích Hình %d khớp yêu cầu ở trang %d.", ordinal, number
+                    )
+                    return LocatedChart(chart, lines)
+                if seen == ordinal:
+                    positional_match = LocatedChart(chart, lines)
+        if positional_match is not None and not CHART_NUMBER.match(
+            positional_match.chart.context.caption or ""
+        ):
+            logger.info(
+                "chart.match: Không khớp chú thích. Chọn biểu đồ thứ %d theo thứ tự PDF, ở trang %d.",
+                ordinal,
+                positional_match.chart.reference.page,
+            )
+            return positional_match
+        if last < pdf.page_count:
+            raise ChartError(
+                f"Chart {ordinal} was not detected in the first {last} PDF pages. "
+                "Provide its PDF page number or use list_document_charts to scan further."
+            )
+    raise ChartError(
+        f"Chart {ordinal} was not detected. Check the chart number or provide its page."
+    )
 
 
 def render_chart(document: ResolvedPDF, number: int, bbox: Box) -> bytes:
@@ -134,19 +195,76 @@ class ChartService:
 
     async def extract(
         self,
-        file_id: UUID,
+        file_id: UUID | None,
         question: str,
         page_number: int | None,
         chart_id: str | None,
         authorization: str,
+        *,
+        chart_number: int | None = None,
+        chat_id: str = "",
+        message_id: str = "",
     ) -> Extraction:
-        # Always ask Open WebUI for authorized bytes before touching the shared cache.
-        document = await self.files.resolve(file_id, authorization)
-        page = self.chart_page(page_number, chart_id)
-        result = await asyncio.to_thread(
-            pdf_call, locate, document, page, chart_id, self.vision_enabled
+        started = perf_counter()
+        logger.info(
+            "chart.extract: Bắt đầu đọc PDF từ %s. Vision LLM: %s.",
+            "tệp đính kèm trong chat" if file_id is None else "mã tệp được chỉ định",
+            "bật" if self.vision_enabled else "tắt",
         )
+        # Tìm UUID đính kèm nếu cần, rồi kiểm tra quyền tải PDF gốc trước khi đọc cache.
+        if file_id is None:
+            file_id = await self.files.attachment(chat_id, message_id, authorization)
+        document = await self.files.resolve(file_id, authorization)
+        logger.info("chart.pdf: Open WebUI cho phép đọc PDF gốc (%d byte).", len(document.content))
+        mention = CHART_NUMBER.search(question)
+        ordinal = chart_number or (int(mention[1]) if mention else None)
+        if page_number is not None or chart_id is not None:
+            page = self.chart_page(page_number, chart_id)
+            logger.info(
+                "chart.locate: Tìm trên trang %d theo %s.",
+                page,
+                "mã biểu đồ" if chart_id else "số trang đã chỉ định",
+            )
+            result = await asyncio.to_thread(
+                pdf_call, locate, document, page, chart_id, self.vision_enabled
+            )
+        else:
+            ordinal = ordinal or 1
+            logger.info(
+                "chart.locate: Tìm Hình %d, quét tối đa %d trang đầu.",
+                ordinal,
+                self.settings.max_pages_per_scan,
+            )
+            # locate_number() trả biểu đồ khớp và các dòng chữ trên trang của nó.
+            result = await asyncio.to_thread(
+                pdf_call,
+                locate_number,
+                document,
+                ordinal,
+                self.settings.max_pages_per_scan,
+                self.vision_enabled,
+            )
+            page = result.chart.reference.page
         chart = result.chart
+        caption_number = CHART_NUMBER.match(chart.context.caption or "")
+        if ordinal is not None and caption_number and int(caption_number[1]) != ordinal:
+            raise ChartError(
+                f"The selected chart is numbered {caption_number[1]}, not {ordinal}. "
+                "Remove page_number and chart_id to search by chart_number."
+            )
+        reference = chart.reference
+        logger.info(
+            "chart.region: Chọn %s ở trang %d, loại %s, tọa độ PDF %s. "
+            "Tìm được %d cột và %d lát tròn từ vector.",
+            reference.chart_id,
+            page,
+            reference.kind,
+            reference.bbox,
+            len(chart.bars),
+            len(chart.sectors),
+        )
+        if self.settings.chart_log_values:
+            logger.info("chart.caption: %s | Chú thích %r.", reference.chart_id, reference.caption)
         vision_enabled = self.vision_enabled
         file_hash = hashlib.sha256(document.content).hexdigest()
         fingerprint = (
@@ -160,14 +278,27 @@ class ChartService:
         )
         key = hashlib.sha256(repr(fingerprint).encode()).hexdigest()
         lock = self.cache_locks[int(key[:2], 16) % len(self.cache_locks)]
+        cache_enabled = self.settings.chart_cache_enabled
         async with lock:
-            data = await asyncio.to_thread(self.cache.read, key)
+            data = await asyncio.to_thread(self.cache.read, key) if cache_enabled else None
             cached = data is not None
+            if cache_enabled:
+                logger.info(
+                    "chart.cache: %s | %s",
+                    reference.chart_id,
+                    "Dùng kết quả đã lưu, bỏ qua trích xuất lại."
+                    if cached
+                    else "Chưa có kết quả đã lưu, bắt đầu trích xuất.",
+                )
+            else:
+                logger.info(
+                    "chart.cache: %s | Cache đang tắt, chạy trích xuất lại.", reference.chart_id
+                )
             if data is None:
                 if chart.sectors:
                     data = read_pie(chart.sectors)
                 elif chart.bars:
-                    data = read_bars(chart, result.lines)
+                    data = read_bars(chart, result.lines, log_values=self.settings.chart_log_values)
                 else:
                     data = ChartData(
                         status="unreadable",
@@ -175,6 +306,11 @@ class ChartService:
                         warnings=["No readable vector geometry."],
                     )
                 if data.status != "ok" and (vision_enabled or not chart.bars):
+                    logger.info(
+                        "chart.crop: %s | PyMuPDF cắt ảnh từ vùng biểu đồ ở trang %d.",
+                        reference.chart_id,
+                        page,
+                    )
                     png = await asyncio.to_thread(
                         pdf_call,
                         render_chart,
@@ -182,14 +318,24 @@ class ChartService:
                         page,
                         chart.reference.bbox,
                     )
-                    if not chart.bars and chart.reference.kind == "bar":
+                    if not chart.bars and chart.reference.kind in ("bar", "candidate"):
+                        # Với biểu đồ dạng ảnh, read_raster() nhận PNG và trả ChartData.
                         data = await asyncio.to_thread(
                             read_raster,
                             chart,
                             png,
                             self.settings.ocr_language,
+                            log_values=self.settings.chart_log_values,
                         )
-                    if data.status != "ok" and vision_enabled:
+                    if (
+                        data.status not in ("ok", "unsupported")
+                        and vision_enabled
+                        and not any(point.series for point in data.values)
+                    ):
+                        logger.info(
+                            "chart.vision: %s | Chuyển sang Vision LLM vì thiếu dữ liệu.",
+                            reference.chart_id,
+                        )
                         fallback = await read_vision(self.settings, png, self.http)
                         known = {
                             point.label.casefold(): point.value
@@ -207,13 +353,35 @@ class ChartService:
                         elif data.status != "partial" or fallback.status == "ok":
                             data = fallback
                 # Allow retrying transient provider errors and unreadable inputs.
-                if data.status in ("ok", "partial", "unsupported"):
+                if cache_enabled and data.status in ("ok", "partial", "unsupported"):
                     await asyncio.to_thread(self.cache.write, key, data)
+        logger.info(
+            "chart.result: %s | Trang %d, phương pháp %s, trạng thái %s. Trả %d mục sau %.0f ms.",
+            reference.chart_id,
+            page,
+            data.method,
+            data.status,
+            len(data.values),
+            (perf_counter() - started) * 1000,
+        )
+        if self.settings.chart_log_values:
+            for point in data.values:
+                logger.info(
+                    "chart.point: %s | Nhãn %r, chuỗi %r, giá trị %s, đơn vị %r, nguồn giá trị %s.",
+                    reference.chart_id,
+                    point.label,
+                    point.series,
+                    point.value,
+                    data.unit,
+                    point.evidence,
+                )
+        # Đóng gói dữ liệu, nguồn và dòng hiển thị thành JSON trả về cho MCP.
         return Extraction(
             chart_id=chart.reference.chart_id,
             question=question,
             source=self.source(document, chart),
             context=chart.context,
             chart=data,
+            display_values=data.display_values(),
             cached=cached,
         )

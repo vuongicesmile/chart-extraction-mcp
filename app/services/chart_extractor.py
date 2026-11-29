@@ -1,9 +1,11 @@
 import base64
 import csv
 import io
+import logging
 import math
 import re
 import subprocess
+from collections import Counter
 from dataclasses import replace
 from statistics import median
 from typing import Literal
@@ -11,6 +13,7 @@ from typing import Literal
 import httpx
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ValidationError
+from pymupdf import Rect
 
 from app.schemas.chart import Box, ChartData, DataPoint
 from app.services.chart_detector import DetectedChart, raster_groups
@@ -19,6 +22,7 @@ from app.services.pdf_parser import TextLine
 from app.settings import Settings
 
 NUMBER = re.compile(r"^[−+-]?\d+(?:,\d{3})*(?:\.\d+)?\s*(%|[kKmM])?$")
+logger = logging.getLogger(__name__)
 
 
 def number(text: str) -> tuple[float, str] | None:
@@ -37,11 +41,39 @@ def center(line: TextLine) -> tuple[float, float]:
     return (x0 + x1) / 2, (y0 + y1) / 2
 
 
-def read_bars(chart: DetectedChart, lines: list[TextLine], method: str = "vector") -> ChartData:
+def bar_clusters(bars: tuple[Box, ...]) -> list[list[Box]]:
+    width = median(bar[2] - bar[0] for bar in bars)
+    clusters = [[bars[0]]]
+    for previous, bar in zip(bars, bars[1:], strict=False):
+        if bar[0] - previous[2] > width * 0.45:
+            clusters.append([])
+        clusters[-1].append(bar)
+    return clusters if len(clusters) > 1 and any(len(group) > 1 for group in clusters) else []
+
+
+def uncertain_series(method: Literal["vector", "ocr"]) -> ChartData:
+    return ChartData(
+        chart_type="bar",
+        status="unsupported",
+        method=method,
+        warnings=["Grouped bars require a verified category and legend for every series."],
+    )
+
+
+def read_bars(
+    chart: DetectedChart,
+    lines: list[TextLine],
+    method: Literal["vector", "ocr"] = "vector",
+    *,
+    log_values: bool = False,
+    grouped_labels: dict[Box, tuple[TextLine, str]] | None = None,
+) -> ChartData:
     if not chart.bars:
         return ChartData(status="unreadable", method="none", warnings=["No readable bar geometry."])
     x0, top, x1, baseline = chart.plot
     bars = chart.bars
+    if grouped_labels is None and bar_clusters(bars):
+        return uncertain_series(method)
     width = median(bar[2] - bar[0] for bar in bars)
     heights = [bar[3] - bar[1] for bar in bars]
     spacing = min((b[0] - a[0] for a, b in zip(bars, bars[1:], strict=False)), default=width)
@@ -69,10 +101,31 @@ def read_bars(chart: DetectedChart, lines: list[TextLine], method: str = "vector
             ):
                 scale = gradient
 
+    chart_id = chart.reference.chart_id
+    number_radius = max(5, width * 0.45)
+    logger.info(
+        "chart.bar: %s | %d cột, %d mốc trục Y, có thang đo ước lượng: %s. "
+        "Ghép theo khoảng cách ngang tới tâm cột: nhãn ≤ %.1f pt, số ≤ %.1f pt.",
+        chart_id,
+        len(bars),
+        len(ticks),
+        "có" if scale is not None else "không",
+        label_radius,
+        number_radius,
+    )
+    logger.debug(
+        "chart.bar: %s | Đường đáy Y=%.1f pt, giới hạn chân cột [%.1f, %.1f] pt. "
+        "Cửa sổ dọc cho số in [-3, 16] pt tính từ đỉnh cột tới đáy hộp chữ.",
+        chart_id,
+        baseline,
+        baseline - 1,
+        baseline + 27,
+    )
     values = []
     used_labels = set()
-    for bar in bars:
+    for index, bar in enumerate(bars, start=1):
         middle = (bar[0] + bar[2]) / 2
+        # Lọc chữ gần chân cột rồi chọn nhãn có tâm ngang gần tâm cột nhất.
         labels = [
             line
             for line in lines
@@ -86,26 +139,66 @@ def read_bars(chart: DetectedChart, lines: list[TextLine], method: str = "vector
         label = min(
             labels, key=lambda line: (abs(center(line)[0] - middle), line.box[1]), default=None
         )
+        series = None
+        if grouped_labels is not None:
+            label, series = grouped_labels[bar]
+            labels = [label]
         if label is None:
+            logger.info(
+                "chart.bar: %s | Cột %d bỏ qua vì thiếu nhãn dưới chân cột.", chart_id, index
+            )
             continue
         used_labels.add(label)
+        # Chỉ xét số nằm gần tâm ngang và đỉnh cột, trong cùng hệ tọa độ PDF.
         printed = [
             line
             for line in lines
             if not line.vertical
-            and abs(center(line)[0] - middle) <= max(5, width * 0.45)
+            and abs(center(line)[0] - middle) <= number_radius
             and -3 <= bar[1] - line.box[3] <= 16
             and number(line.text)
         ]
         nearest = min(printed, key=lambda line: abs(bar[1] - line.box[3]), default=None)
+        logger.debug(
+            "chart.bar: %s | Cột %d, nhãn cách tâm X %.1f pt, số cách đỉnh Y %s.",
+            chart_id,
+            index,
+            abs(center(label)[0] - middle),
+            f"{abs(bar[1] - nearest.box[3]):.1f} pt" if nearest else "không tìm thấy",
+        )
         if nearest:
             value, _ = number(nearest.text)
-            values.append(DataPoint(label=label.text, value=value, evidence="label"))
+            point = DataPoint(label=label.text, series=series, value=value, evidence="label")
+            reason = "dùng số in gần đỉnh cột nhất"
         elif scale is not None and bar[1] >= ticks[-1][0] - 3:
             approximate = round((bar[3] - bar[1]) * scale, 2)
-            values.append(DataPoint(label=label.text, value=approximate, evidence="axis_estimate"))
+            point = DataPoint(
+                label=label.text, series=series, value=approximate, evidence="axis_estimate"
+            )
+            reason = "ước lượng từ chiều cao cột và thang đo trục Y"
         else:
-            values.append(DataPoint(label=label.text, evidence="unreadable"))
+            point = DataPoint(label=label.text, series=series, evidence="unreadable")
+            reason = "bỏ trống vì thiếu số in và không đủ căn cứ để ước lượng"
+        values.append(point)
+        logger.info(
+            "chart.bar: %s | Cột %d, tâm X=%.1f pt, đỉnh Y=%.1f pt. "
+            "Có %d nhãn gần chân cột, %d số gần đỉnh. Quyết định: %s.",
+            chart_id,
+            index,
+            middle,
+            bar[1],
+            len(labels),
+            len(printed),
+            reason,
+        )
+        if log_values:
+            logger.info(
+                "chart.pair: %s | Cột %d ghép nhãn %r với giá trị %s.",
+                chart_id,
+                index,
+                point.label,
+                point.value if point.value is not None else "chưa đọc được",
+            )
 
     title_top = min([top, *(y for y, _, _ in ticks)])
     title_candidates = [
@@ -144,6 +237,26 @@ def read_bars(chart: DetectedChart, lines: list[TextLine], method: str = "vector
     )
     unit_match = re.search(r"\(([^()]{1,28})\)", y_axis or "")
     unit = unit_match[1] if unit_match else (ticks[0][2] or None if ticks else None)
+    unit_source = "nhãn trục Y" if unit_match else "ký hiệu ở mốc trục Y"
+    if unit is None:
+        for text, source in (
+            (chart.context.caption, "chú thích dưới hoặc trên biểu đồ"),
+            (title.text if title else None, "tiêu đề biểu đồ"),
+        ):
+            if text and (match := re.search(r"\(([^()]{1,28})\)\s*\.?$", text)):
+                unit = match[1]
+                unit_source = source
+                break
+    if unit is None and re.search(
+        r"\bsố lượt\b", chart.context.caption or (title.text if title else ""), re.IGNORECASE
+    ):
+        unit = "lượt"
+        unit_source = "chữ «số lượt» trong biểu đồ"
+    logger.info(
+        "chart.unit: %s | %s",
+        chart_id,
+        f"Lấy đơn vị từ {unit_source}." if unit else "Không tìm thấy đơn vị.",
+    )
     warnings = []
     if any(point.evidence == "axis_estimate" for point in values):
         warnings.append("Axis estimates are approximate. Use the printed labels for exact values.")
@@ -216,11 +329,14 @@ def ocr_chart_labels(
         )
 
     groups = {}
+    # Tesseract trả từng từ cùng độ tin cậy và tọa độ ảnh ở dạng TSV.
     rows = csv.DictReader(io.StringIO(tesseract(png, language, 11, "tsv")), delimiter="\t")
+    accepted = 0
     for row in rows:
         label = (row.get("text") or "").strip()
         if not label or float(row["conf"]) < 60:
             continue
+        accepted += 1
         x, y, w, h = (int(row[key]) for key in ("left", "top", "width", "height"))
         group = (row["block_num"], row["par_num"], row["line_num"])
         groups.setdefault(group, []).append((label, (x, y, x + w, y + h)))
@@ -234,6 +350,11 @@ def ocr_chart_labels(
             max(r[3] for _, r in words),
         )
         lines.append(TextLine(label, from_pixels(bounds), (bounds[3] - bounds[1]) * v_scale, False))
+    logger.debug(
+        "chart.ocr: Tesseract PSM 11, giữ %d từ có độ tin cậy ≥ 60, gom thành %d dòng.",
+        accepted,
+        len(lines),
+    )
 
     # A tightly cropped retry can distinguish OCR-confusable numeric category labels.
     baseline = max(r[3] for r in bars)
@@ -263,8 +384,133 @@ def ocr_chart_labels(
     return lines
 
 
-def read_raster(chart: DetectedChart, png: bytes, language: str) -> ChartData:
+def raster_group_labels(
+    image: Image.Image,
+    to_pixels,
+    clusters: list[list[Box]],
+    lines: list[TextLine],
+    language: str,
+) -> dict[Box, tuple[TextLine, str]]:
+    bars = [bar for group in clusters for bar in group]
+    baseline = max(bar[3] for bar in bars)
+    palettes = []
+    for group in clusters:
+        colors = []
+        for x0, y0, x1, y1 in group:
+            inset = (x1 - x0) * 0.25
+            inset_y = min(2, (y1 - y0) * 0.25)
+            tile = image.crop(to_pixels((x0 + inset, y0 + inset_y, x1 - inset, y1 - inset_y)))
+            dominant = Counter(tile.get_flattened_data()).most_common(1)
+            if not dominant:
+                return {}
+            colors.append(dominant[0][0])
+        palettes.append(colors)
+    palette = palettes[0]
+    if (
+        len(palette) < 2
+        or len(set(palette)) != len(palette)
+        or any(colors != palette for colors in palettes[1:])
+    ):
+        return {}
+
+    legend = {}
+    for line in lines:
+        x0, y0, x1, y1 = line.box
+        _, middle_y = center(line)
+        if middle_y >= baseline or not any(char.isalpha() for char in line.text):
+            continue
+        sample = (x0 - 26, middle_y - 2, x0 - 3, middle_y + 2)
+        if any(Rect(sample).intersects(Rect(bar)) for bar in bars):
+            continue
+        tile = image.crop(to_pixels(sample))
+        hits = Counter(tile.get_flattened_data())
+        matches = [
+            color for color in palette if hits[color] >= max(4, tile.width * tile.height / 5)
+        ]
+        if len(matches) == 1:
+            label = ocr_tile(image, to_pixels((x0 - 1, y0 - 2, x1 + 2, y1 + 1)), language)
+            label = label or line.text
+            color = matches[0]
+            if color in legend and legend[color] != label:
+                return {}
+            legend[color] = label
+    if len(legend) != len(palette) or len(set(legend.values())) != len(palette):
+        return {}
+
+    grouped_labels = {}
+    used = set()
+    for group in clusters:
+        left, right = group[0][0], group[-1][2]
+        middle = (left + right) / 2
+        candidates = [
+            line
+            for line in lines
+            if not line.vertical
+            and line not in used
+            and baseline - 1 <= line.box[1] <= baseline + 27
+            and abs(center(line)[0] - middle) <= (right - left) * 0.3
+        ]
+        if len(candidates) != 1:
+            return {}
+        [label] = candidates
+        used.add(label)
+        for bar, color in zip(group, palette, strict=True):
+            grouped_labels[bar] = (label, legend[color])
+    return grouped_labels
+
+
+def recover_bar_text(
+    image: Image.Image,
+    to_pixels,
+    bars: tuple[Box, ...],
+    lines: list[TextLine],
+    language: str,
+    *,
+    recover_labels: bool,
+) -> None:
+    baseline = max(bar[3] for bar in bars)
+    label_radius = max(
+        median(bar[2] - bar[0] for bar in bars) / 2,
+        min(right[0] - left[0] for left, right in zip(bars, bars[1:], strict=False)) * 0.42,
+    )
+    for x0, top, x1, _ in bars:
+        middle = (x0 + x1) / 2
+        if recover_labels and not any(
+            not line.vertical
+            and baseline - 1 <= line.box[1] <= baseline + 27
+            and abs(center(line)[0] - middle) <= label_radius
+            for line in lines
+        ):
+            bounds = (x0, baseline + 1, x1, baseline + 18)
+            label = ocr_tile(image, to_pixels(bounds), language)
+            if label and any(char.isalnum() for char in label):
+                lines.append(TextLine(label, bounds, 8, False))
+        if not any(
+            not line.vertical
+            and abs(center(line)[0] - middle) <= max(5, (x1 - x0) * 0.45)
+            and -3 <= top - line.box[3] <= 16
+            and number(line.text)
+            for line in lines
+        ):
+            bounds = (x0, top - 14, x1, top - 0.7)
+            value = ocr_tile(image, to_pixels(bounds), "eng", whitelist="0123456789.,%+-")
+            if number(value):
+                lines.append(TextLine(value, bounds, 8, False))
+
+
+def read_raster(
+    chart: DetectedChart, png: bytes, language: str, *, log_values: bool = False
+) -> ChartData:
+    # raster_groups() nhận PNG, trả các nhóm hộp cột theo pixel trên ảnh thu nhỏ.
     groups, pixel_size = raster_groups(png)
+    logger.info(
+        "chart.raster: %s | Ảnh nhận diện %d×%d px. Tìm %d nhóm cột có chung đường đáy, "
+        "số cột theo nhóm: %s. Nối khoảng ngắt tối đa 2 hàng pixel do đường lưới.",
+        chart.reference.chart_id,
+        *pixel_size,
+        len(groups),
+        [len(group) for group in groups],
+    )
     if len(groups) != 1:
         return ChartData(
             status="unreadable",
@@ -272,8 +518,15 @@ def read_raster(chart: DetectedChart, png: bytes, language: str) -> ChartData:
             warnings=["Raster bar geometry was missing or ambiguous."],
         )
     box = chart.reference.bbox
+    # Đổi hộp cột từ pixel sang tọa độ PDF để so sánh với tọa độ chữ đã OCR.
     x_scale = (box[2] - box[0]) / pixel_size[0]
     y_scale = (box[3] - box[1]) / pixel_size[1]
+    logger.debug(
+        "chart.raster: %s | Quy đổi 1 pixel sang %.3f pt theo X và %.3f pt theo Y.",
+        chart.reference.chart_id,
+        x_scale,
+        y_scale,
+    )
     bars = tuple(
         (box[0] + x0 * x_scale, box[1] + y0 * y_scale, box[0] + x1 * x_scale, box[1] + y1 * y_scale)
         for x0, y0, x1, y1 in groups[0]
@@ -284,16 +537,67 @@ def read_raster(chart: DetectedChart, png: bytes, language: str) -> ChartData:
         max(r[2] for r in bars),
         max(r[3] for r in bars),
     )
+    grouped_labels = None
     try:
         with Image.open(io.BytesIO(png)) as image:
+            logger.info(
+                "chart.ocr: %s | Chạy Tesseract (%s) trên ảnh cắt %d×%d px để lấy chữ và tọa độ.",
+                chart.reference.chart_id,
+                language,
+                image.width,
+                image.height,
+            )
             lines = ocr_chart_labels(png, image, box, bars, language)
+
+            def to_pixels(bounds: Box) -> Box:
+                x0, y0, x1, y1 = bounds
+                sx = image.width / (box[2] - box[0])
+                sy = image.height / (box[3] - box[1])
+                return (
+                    (x0 - box[0]) * sx,
+                    (y0 - box[1]) * sy,
+                    (x1 - box[0]) * sx,
+                    (y1 - box[1]) * sy,
+                )
+
+            clusters = bar_clusters(bars)
+            if clusters:
+                grouped_labels = raster_group_labels(image, to_pixels, clusters, lines, language)
+                if not grouped_labels:
+                    return uncertain_series("ocr")
+                logger.info(
+                    "chart.series: %s | Ghép màu chú giải cho %d nhóm.",
+                    chart.reference.chart_id,
+                    len(clusters),
+                )
+            recover_bar_text(
+                image, to_pixels, bars, lines, language, recover_labels=grouped_labels is None
+            )
     except (OSError, ValueError, subprocess.SubprocessError):
+        logger.info(
+            "chart.ocr: %s | Tesseract (%s) không đọc được ảnh.",
+            chart.reference.chart_id,
+            language,
+        )
         return ChartData(
             status="unreadable",
             method="none",
             warnings=["Tesseract could not read chart labels."],
         )
-    return read_bars(replace(chart, bars=bars, plot=plot), lines, method="ocr")
+    logger.info(
+        "chart.ocr: %s | Tesseract (%s) nhận được %d dòng chữ đạt điều kiện.",
+        chart.reference.chart_id,
+        language,
+        len(lines),
+    )
+    # read_bars() ghép hộp cột với các dòng chữ và trả ChartData cho service.
+    return read_bars(
+        replace(chart, bars=bars, plot=plot),
+        lines,
+        method="ocr",
+        log_values=log_values,
+        grouped_labels=grouped_labels,
+    )
 
 
 class VisionPoint(BaseModel):

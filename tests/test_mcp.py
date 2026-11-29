@@ -1,6 +1,8 @@
 from uuid import uuid4
 
 import httpx
+import pymupdf
+from conftest import bar_pdf
 from starlette.testclient import TestClient
 
 from app.main import create_app
@@ -150,3 +152,80 @@ def test_mcp_streamable_http_discovery_permissions_source_and_cache(tmp_path, sa
         assert invalid["isError"]
         assert len(file_calls) == before_invalid
         assert len(file_calls) == 5
+
+
+def test_chart_number_and_pdf_from_chat_branch(tmp_path):
+    file_id, other_id, chat_id, user_id, reply_id, followup_id = (str(uuid4()) for _ in range(6))
+    attachment = {"id": file_id, "name": "report.pdf", "type": "file"}
+    other = {"id": other_id, "name": "other.pdf", "type": "file"}
+    with (
+        pymupdf.open() as pdf,
+        pymupdf.open(stream=bar_pdf((10, 30, 80), figure=2)) as first,
+        pymupdf.open(stream=bar_pdf(empty_first=True)) as second,
+    ):
+        pdf.insert_pdf(first)
+        pdf.insert_pdf(second)
+        content = pdf.tobytes()
+
+    chat = {
+        "files": [other],
+        "history": {
+            "messages": {
+                user_id: {"id": user_id, "role": "user", "files": [attachment]},
+                reply_id: {"id": reply_id, "role": "assistant", "parentId": user_id},
+                followup_id: {"id": followup_id, "role": "user", "parentId": reply_id},
+            }
+        },
+    }
+    downloads = []
+
+    def upstream(request):
+        allowed = request.headers["Authorization"] == "Bearer allowed"
+        if request.url.path == "/api/v1/auths/":
+            return httpx.Response(200)
+        if request.url.path == f"/api/v1/chats/{chat_id}":
+            return httpx.Response(200, json={"chat": chat}) if allowed else httpx.Response(401)
+        downloads.append(request.url.path)
+        assert request.url.path == f"/api/v1/files/{file_id}/content"
+        assert allowed
+        return httpx.Response(200, content=content)
+
+    app = create_app(
+        Settings(cache_path=tmp_path / "cache.db", allowed_hosts="testserver"),
+        transport=httpx.MockTransport(upstream),
+    )
+    headers = {**HEADERS, "X-Chart-Chat-Id": chat_id, "X-Chart-Message-Id": reply_id}
+
+    def extract(client, question, request_headers, **arguments):
+        params = {"name": "extract_chart", "arguments": {"question": question, **arguments}}
+        return rpc(client, "tools/call", params, request_headers).json()["result"]
+
+    with TestClient(app) as client:
+        first = extract(client, "Biểu đồ số 1 có những số liệu gì?", headers)["structuredContent"]
+        assert first["source"]["page"] == 3
+        assert first["chart"]["unit"] == "USD"
+        assert first["display_values"] == ["Q1: 25 USD", "Q2: 50 USD", "Q3: 75 USD"]
+        assert [(row["label"], row["value"]) for row in first["chart"]["values"]] == [
+            ("Q1", 25),
+            ("Q2", 50),
+            ("Q3", 75),
+        ]
+        second = extract(
+            client,
+            "Còn biểu đồ kia?",
+            {**headers, "X-Chart-Message-Id": followup_id},
+            chart_number=2,
+        )["structuredContent"]
+        assert second["source"]["page"] == 1
+        assert [row["value"] for row in second["chart"]["values"]] == [10, 30, 80]
+        mismatch = extract(client, "Chart 1", headers, chart_number=1, page_number=1)
+        assert mismatch["isError"]
+        assert "numbered 2, not 1" in mismatch["content"][0]["text"]
+        denied = extract(client, "Chart 1", {**headers, "Authorization": "Bearer viewer"})
+        assert denied["isError"]
+        assert "Chat unavailable" in denied["content"][0]["text"]
+        chat["history"]["messages"][user_id]["files"].append(other)
+        ambiguous = extract(client, "Chart 1", headers)
+        assert ambiguous["isError"]
+        assert "Multiple PDFs" in ambiguous["content"][0]["text"]
+        assert len(downloads) == 3

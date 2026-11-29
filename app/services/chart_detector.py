@@ -1,5 +1,6 @@
 import hashlib
 import io
+import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ from app.schemas.chart import Box, ChartContext, ChartReference
 from app.services.context_linker import context_for
 from app.services.pdf_parser import TextLine, render
 from app.services.pie_chart import Sector, find_pies
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -73,12 +76,30 @@ def raster_groups(png: bytes) -> tuple[list[tuple[Box, ...]], tuple[int, int]]:
             x += length
     rectangles = []
     for (x0, x1, _), ys in colors.items():
-        for _, adjacent in groupby(enumerate(ys), key=lambda pair: pair[1] - pair[0]):
-            bounds = [item[1] for item in adjacent]
-            if len(bounds) >= 9:
-                rectangles.append((x0, bounds[0], x1, bounds[-1] + 1))
+        # Gridlines can change the fill color for up to two rows at this resolution.
+        top = bottom = ys[0]
+        count = 1
+        for y in ys[1:]:
+            if y - bottom > 3:
+                if count >= 9:
+                    rectangles.append((x0, top, x1, bottom + 1))
+                top = y
+                count = 0
+            bottom = y
+            count += 1
+        if count >= 9:
+            rectangles.append((x0, top, x1, bottom + 1))
     # Different series may use different colors.
-    return group_bars(rectangles, width * 0.25), (width, height)
+    bars = group_bars(rectangles, width * 0.25)
+    logger.debug(
+        "chart.raster: Ảnh %d×%d px, %d dải màu, %d hộp ứng viên, %d nhóm cột.",
+        width,
+        height,
+        len(colors),
+        len(rectangles),
+        len(bars),
+    )
+    return bars, (width, height)
 
 
 def detect(

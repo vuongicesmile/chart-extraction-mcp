@@ -20,6 +20,39 @@ class ResolvedPDF:
     url: str
 
 
+def attached_pdfs(files: list[dict]) -> set[UUID]:
+    ids = set()
+    for file in files:
+        if not isinstance(file, dict) or file.get("type") != "file":
+            continue
+        name = file.get("name")
+        if not isinstance(name, str) or not name.lower().endswith(".pdf"):
+            continue
+        try:
+            ids.add(UUID(str(file.get("id"))))
+        except ValueError:
+            continue
+    return ids
+
+
+def chat_pdfs(chat: dict, message_id: str) -> set[UUID]:
+    messages = (chat.get("history") or {}).get("messages") or {}
+    message = messages.get(message_id)
+    if message is None:
+        raise ChartError(
+            "This chat turn is unavailable. Attach a PDF or pass an authorized file_id."
+        )
+    visited = set()
+    while message and message.get("id") not in visited:
+        visited.add(message.get("id"))
+        if message.get("role") == "user":
+            ids = attached_pdfs(message.get("files") or [])
+            if ids:
+                return ids
+        message = messages.get(message.get("parentId"))
+    return attached_pdfs(chat.get("files") or [])
+
+
 class FileResolver:
     def __init__(self, settings: Settings, http: httpx.AsyncClient):
         self.settings = settings
@@ -34,6 +67,34 @@ class FileResolver:
             return False
         response.raise_for_status()
         return response.status_code == 200
+
+    async def attachment(self, chat_id: str, message_id: str, authorization: str) -> UUID:
+        try:
+            chat_uuid = UUID(chat_id)
+            message_uuid = UUID(message_id)
+        except ValueError as error:
+            raise ChartError(
+                "Attach a PDF in a saved Open WebUI chat with chart headers configured, "
+                "or pass an authorized file_id."
+            ) from error
+        upstream = str(self.settings.openwebui_url).rstrip("/")
+        try:
+            response = await self.http.get(
+                f"{upstream}/api/v1/chats/{chat_uuid}", headers={"Authorization": authorization}
+            )
+        except httpx.HTTPError as error:
+            raise ChartError("Open WebUI chat service is unavailable.") from error
+        if response.status_code != 200:
+            raise ChartError("Chat unavailable for this Open WebUI session.")
+        ids = chat_pdfs(response.json()["chat"], str(message_uuid))
+        if not ids:
+            raise ChartError("Attach a PDF to this chat or pass an authorized file_id.")
+        if len(ids) > 1:
+            raise ChartError(
+                "Multiple PDFs are attached. Ask the user to send the intended PDF by itself "
+                "or pass its authorized file_id."
+            )
+        return ids.pop()
 
     async def resolve(self, file_id: UUID, authorization: str) -> ResolvedPDF:
         path = f"/api/v1/files/{file_id}/content"

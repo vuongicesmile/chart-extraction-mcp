@@ -21,6 +21,9 @@ dev = [
     "ruff>=0.12,<1",
 ]
 
+[tool.setuptools.packages.find]
+include = ["app", "app.*"]
+
 [tool.ruff]
 line-length = 100
 

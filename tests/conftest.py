@@ -2,7 +2,9 @@ import pymupdf
 import pytest
 
 
-def bar_pdf(values=(25, 50, 75), *, printed=True, raster=False, empty_first=False):
+def bar_pdf(
+    values=(25, 50, 75), *, printed=True, raster=False, empty_first=False, figure=1, grid=False
+):
     with pymupdf.open() as doc:
         if empty_first:
             doc.new_page().insert_text((40, 50), "Cover page")
@@ -12,7 +14,8 @@ def bar_pdf(values=(25, 50, 75), *, printed=True, raster=False, empty_first=Fals
         page.insert_text((216, 168), "Revenue by quarter", fontsize=16)
         page.draw_line((170, 198), (170, 360))
         page.draw_line((170, 360), (442, 360))
-        page.insert_text((114, 320), "Revenue (USD)", rotate=90)
+        if not grid:
+            page.insert_text((114, 320), "Revenue (USD)", rotate=90)
         for tick in (0, 25, 50, 75, 100):
             page.insert_text((142, 364 - tick * 1.6), str(tick), fontsize=9)
         for index, value in enumerate(values):
@@ -22,8 +25,16 @@ def bar_pdf(values=(25, 50, 75), *, printed=True, raster=False, empty_first=Fals
             page.insert_text((middle - 7, 378), f"Q{index + 1}", fontsize=12)
             if printed:
                 page.insert_text((middle - 6, top - 6), str(value), fontsize=12)
+            if grid:
+                for y in range(216, 359, 16):
+                    if y > top:
+                        page.draw_rect(
+                            (middle - 18, y, middle + 18, y + 0.8),
+                            color=None,
+                            fill=(0.78, 0.78, 0.78),
+                        )
         page.insert_text((282, 401), "Quarter", fontsize=10)
-        page.insert_text((170, 430), "Figure 1: Quarterly revenue comparison.", fontsize=11)
+        page.insert_text((170, 430), f"Figure {figure}: Quarterly revenue comparison.", fontsize=11)
         page.insert_text(
             (170, 461), "The comparison uses the same reporting basis in each quarter."
         )
@@ -33,7 +44,8 @@ def bar_pdf(values=(25, 50, 75), *, printed=True, raster=False, empty_first=Fals
             with pymupdf.open() as converted:
                 image_page = converted.new_page(width=620, height=530)
                 image_page.insert_image(region, stream=picture)
-                image_page.insert_text((170, 430), "Figure 1: Quarterly revenue comparison.")
+                caption = "Figure 1: Quarterly revenue comparison"
+                image_page.insert_text((170, 430), f"{caption} (USD)" if grid else caption + ".")
                 return converted.tobytes()
         return doc.tobytes()
 

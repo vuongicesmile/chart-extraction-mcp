@@ -39,6 +39,7 @@ class ChartList(BaseModel):
 
 class DataPoint(BaseModel):
     label: str
+    series: str | None = None
     value: float | None = None
     color_hex: str | None = None
     evidence: Literal["label", "axis_estimate", "sector_estimate", "vision", "unreadable"]
@@ -56,6 +57,18 @@ class ChartData(BaseModel):
     values: list[DataPoint] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
+    def display_values(self) -> list[str]:
+        suffix = "%" if self.unit == "%" else f" {self.unit}" if self.unit else ""
+        rows = []
+        for point in self.values:
+            label = f"{point.label} ({point.series})" if point.series else point.label
+            if point.value is None:
+                rows.append(f"{label}: ?")
+                continue
+            estimate = "≈" if point.evidence in ("axis_estimate", "sector_estimate") else ""
+            rows.append(f"{label}: {estimate}{point.value:.12g}{suffix}")
+        return rows
+
 
 class Extraction(BaseModel):
     chart_id: str
@@ -63,6 +76,7 @@ class Extraction(BaseModel):
     source: Source
     context: ChartContext
     chart: ChartData
+    display_values: list[str]
     cached: bool
 
 
