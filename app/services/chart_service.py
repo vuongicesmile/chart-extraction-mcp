@@ -106,6 +106,7 @@ def locate_number(
                     return LocatedChart(chart, lines)
                 if seen == ordinal:
                     positional_match = LocatedChart(chart, lines)
+        # Dùng vị trí làm dự phòng vì một số PDF thiếu số chú thích. Số in sẵn được ưu tiên.
         if positional_match is not None and not CHART_NUMBER.match(
             positional_match.chart.context.caption or ""
         ):
@@ -247,6 +248,7 @@ class ChartService:
             page = result.chart.reference.page
         chart = result.chart
         caption_number = CHART_NUMBER.match(chart.context.caption or "")
+        # Model có thể nhầm số hình với số trang, nên kiểm tra lại trước khi đọc hoặc tra cache.
         if ordinal is not None and caption_number and int(caption_number[1]) != ordinal:
             raise ChartError(
                 f"The selected chart is numbered {caption_number[1]}, not {ordinal}. "
@@ -266,6 +268,7 @@ class ChartService:
         if self.settings.chart_log_values:
             logger.info("chart.caption: %s | Chú thích %r.", reference.chart_id, reference.caption)
         vision_enabled = self.vision_enabled
+        # Cùng mã vùng có thể xuất hiện trong hai PDF khác nhau, nên cache cần hash byte gốc.
         file_hash = hashlib.sha256(document.content).hexdigest()
         fingerprint = (
             EXTRACTOR_VERSION,
@@ -328,6 +331,7 @@ class ChartService:
                             self.settings.ocr_language,
                             log_values=self.settings.chart_log_values,
                         )
+                    # Vision hiện trả nhãn đơn; giữ dữ liệu cột nhóm để tránh mất tên chuỗi.
                     if (
                         data.status not in ("ok", "unsupported")
                         and vision_enabled

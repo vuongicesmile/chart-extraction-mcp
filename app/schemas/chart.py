@@ -39,6 +39,7 @@ class ChartList(BaseModel):
 
 class DataPoint(BaseModel):
     label: str
+    # Cùng một nhãn năm có thể có nhiều cột, mỗi cột thuộc một chuỗi khác nhau.
     series: str | None = None
     value: float | None = None
     color_hex: str | None = None
@@ -61,6 +62,7 @@ class ChartData(BaseModel):
         suffix = "%" if self.unit == "%" else f" {self.unit}" if self.unit else ""
         rows = []
         for point in self.values:
+            # Giữ tên chuỗi trong dòng gửi model để các cột chung nhãn không bị nhập làm một.
             label = f"{point.label} ({point.series})" if point.series else point.label
             if point.value is None:
                 rows.append(f"{label}: ?")

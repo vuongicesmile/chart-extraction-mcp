@@ -49,6 +49,7 @@ def chat_pdfs(chat: dict, message_id: str) -> set[UUID]:
             ids = attached_pdfs(message.get("files") or [])
             if ids:
                 return ids
+        # Theo nhánh của lượt hiện tại để câu hỏi tiếp nối không lấy nhầm tệp ở nhánh khác.
         message = messages.get(message.get("parentId"))
     return attached_pdfs(chat.get("files") or [])
 
@@ -90,6 +91,7 @@ class FileResolver:
         if not ids:
             raise ChartError("Attach a PDF to this chat or pass an authorized file_id.")
         if len(ids) > 1:
+            # Buộc chỉ rõ tệp khi có nhiều ứng viên, tránh trả số liệu từ sai tài liệu.
             raise ChartError(
                 "Multiple PDFs are attached. Ask the user to send the intended PDF by itself "
                 "or pass its authorized file_id."

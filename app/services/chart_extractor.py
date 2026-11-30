@@ -45,6 +45,7 @@ def bar_clusters(bars: tuple[Box, ...]) -> list[list[Box]]:
     width = median(bar[2] - bar[0] for bar in bars)
     clusters = [[bars[0]]]
     for previous, bar in zip(bars, bars[1:], strict=False):
+        # Khoảng cách lớn phân ranh nhóm để các cột sát nhau giữ được một nhãn chung.
         if bar[0] - previous[2] > width * 0.45:
             clusters.append([])
         clusters[-1].append(bar)
@@ -72,6 +73,7 @@ def read_bars(
         return ChartData(status="unreadable", method="none", warnings=["No readable bar geometry."])
     x0, top, x1, baseline = chart.plot
     bars = chart.bars
+    # Nhãn năm của cả nhóm không đủ để gán giá trị vào từng chuỗi khi thiếu chú giải đã xác minh.
     if grouped_labels is None and bar_clusters(bars):
         return uncertain_series(method)
     width = median(bar[2] - bar[0] for bar in bars)
@@ -406,6 +408,7 @@ def raster_group_labels(
             colors.append(dominant[0][0])
         palettes.append(colors)
     palette = palettes[0]
+    # Mẫu màu phải lặp qua các nhóm thì mới ghép được mỗi vị trí cột với một chuỗi ổn định.
     if (
         len(palette) < 2
         or len(set(palette)) != len(palette)
@@ -420,6 +423,7 @@ def raster_group_labels(
         if middle_y >= baseline or not any(char.isalpha() for char in line.text):
             continue
         sample = (x0 - 26, middle_y - 2, x0 - 3, middle_y + 2)
+        # Loại vùng chạm cột dữ liệu vì màu ở đó có thể bị đọc nhầm thành ô chú giải.
         if any(Rect(sample).intersects(Rect(bar)) for bar in bars):
             continue
         tile = image.crop(to_pixels(sample))
@@ -475,6 +479,7 @@ def recover_bar_text(
     )
     for x0, top, x1, _ in bars:
         middle = (x0 + x1) / 2
+        # OCR toàn ảnh có thể bỏ sót chữ nhỏ, nên chỉ cắt lại chân cột khi thiếu nhãn.
         if recover_labels and not any(
             not line.vertical
             and baseline - 1 <= line.box[1] <= baseline + 27
@@ -485,6 +490,7 @@ def recover_bar_text(
             label = ocr_tile(image, to_pixels(bounds), language)
             if label and any(char.isalnum() for char in label):
                 lines.append(TextLine(label, bounds, 8, False))
+        # Đọc lại vùng đỉnh khi lượt OCR đầu thiếu số để ưu tiên số in trước ước lượng trục.
         if not any(
             not line.vertical
             and abs(center(line)[0] - middle) <= max(5, (x1 - x0) * 0.45)

@@ -36,6 +36,7 @@ def create_app(settings: Settings | None = None, transport=None):
     )
     mcp = FastMCP(
         "Chart Extraction",
+        # RAG thường chỉ thấy caption, nên model cần gọi MCP trước khi kết luận về số liệu.
         instructions=(
             "When the user asks about data in a chart in an attached PDF, always call "
             "extract_chart before answering, even if the retrieved PDF text has no chart data. "
@@ -99,6 +100,7 @@ def create_app(settings: Settings | None = None, transport=None):
 
     @asynccontextmanager
     async def app_lifespan(current_app):
+        # Bỏ khởi tạo SQLite khi tắt cache để phiên debug tránh tạo tệp cache thừa.
         if settings.chart_cache_enabled:
             await asyncio.to_thread(service.cache.initialize)
         async with http, previous_lifespan(current_app):
