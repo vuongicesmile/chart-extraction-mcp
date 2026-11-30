@@ -39,3 +39,60 @@ Hai PDF giả lập có cùng text layer và khác lát màu chiếm 60%. Đây 
 | Xanh lá | Không xác định | Xanh lá, khoảng 60%, trang 1 |
 
 `tests/test_pie_chart.py` tạo lại hai PDF bằng ReportLab và kiểm tra kết quả qua MCP HTTP, gồm phát hiện, trích xuất, nguồn và cache. Các ca bổ sung kiểm tra hình không khép kín, các lát bằng nhau và kết quả Vision khi ảnh raster có lát lớn nhất nhưng thiếu nhãn số. Bài Vision raster dùng provider giả lập. Hai lượt chat với PDF vector dùng Open WebUI và model Z.ai thật.
+
+### Hàm nào gọi hàm nào
+
+| Hàm | Đầu vào | Từng bước xử lý | Đầu ra |
+| --- | --- | --- | --- |
+| `extract_chart()` → `ChartService.extract()` | UUID tệp, câu hỏi, trang hoặc mã biểu đồ, phiên Open WebUI | Tải PDF bằng phiên người dùng. Xác định vùng biểu đồ. Tra cache theo hash PDF, mã vùng và cấu hình trích xuất. Nếu vùng có `sectors` và cache trống, gọi `read_pie()`. | `Extraction` gồm dữ liệu, nguồn, ngữ cảnh và `cached` |
+| `detect()` → `find_pies()` | Các nét vẽ vector từ `page.get_drawings()` | Gọi `read_sector()` cho từng nét trong tối đa 4.000 nét đầu. Gom các lát theo tâm và bán kính đã làm tròn. Chỉ nhận nhóm khoảng 2–24 lát với màu riêng, cùng chiều quay, các cạnh liên tiếp khớp và tổng góc gần 360°. | Từng cặp `(bbox, sectors)` cho biểu đồ nhận diện được |
+| `read_sector()` | Một hình vẽ có màu tô và các đoạn thẳng, Bézier | Lấy tâm và bán kính từ cạnh đầu. Kiểm tra cạnh cuối về cùng tâm. Lấy mẫu đầu, giữa, cuối của mỗi đoạn cong để kiểm tra bán kính và tính liên tục. Dùng `atan2` và `remainder` để tính chênh góc có dấu, sau đó cộng dồn theo chiều quay. | `Sector(x, y, radius, angle, sweep, rgb)` hoặc `None` nếu hình học không phù hợp |
+| `read_pie()` | Tuple `Sector` của một vòng tròn khép kín | Đổi màu tô thành mã hex. Ghép với tên gần nhất trong `PALETTE` theo khoảng cách RGB. Tính `abs(sweep) × 100 / 360`, làm tròn 2 chữ số. So sánh hai lát lớn nhất. | `ChartData`, mỗi lát có nhãn màu, mã hex, phần trăm và `evidence=sector_estimate` |
+
+`find_pies()` trả hộp ôm sát hình tròn. `detect()` nới hộp một khoảng nhỏ để lưu vùng nguồn kèm ngữ cảnh. Mã biểu đồ định danh vùng đã phát hiện, vì vậy hai tệp có cùng bố cục có thể có cùng mã. Hash nội dung PDF giúp cache phân biệt hai tệp đó.
+
+### Ví dụ đầu vào và đầu ra của từng lượt gọi
+
+Đối số `extract_chart` trong PR này dùng UUID giả lập dưới đây. Open WebUI gửi phiên người dùng trong header xác thực.
+
+```json
+{
+  "file_id": "00000000-0000-4000-8000-000000000001",
+  "page_number": 1,
+  "question": "Lát màu nào lớn nhất và chiếm khoảng bao nhiêu phần trăm?"
+}
+```
+
+Đây là các trường chính trong kết quả lần đầu của PDF A, với góc lát xanh dương, đỏ và xanh lá lần lượt là 216°, 90° và 54°.
+
+```json
+{
+  "chart_id": "p1-0976c7da175e89be",
+  "source": {
+    "page": 1,
+    "bbox": [170.0, 105.0, 470.0, 417.0]
+  },
+  "chart": {
+    "chart_type": "pie",
+    "method": "vector",
+    "status": "ok",
+    "unit": "%",
+    "largest_slice": "blue",
+    "values": [
+      {"label": "blue", "color_hex": "#3169c3", "value": 60.0, "evidence": "sector_estimate"},
+      {"label": "red", "color_hex": "#d65940", "value": 25.0, "evidence": "sector_estimate"},
+      {"label": "green", "color_hex": "#55a868", "value": 15.0, "evidence": "sector_estimate"}
+    ]
+  },
+  "cached": false
+}
+```
+
+| Lượt | Đầu vào | Đầu ra của tool |
+| --- | --- | --- |
+| 1 | PDF A, trang 1, cache trống | `blue ≈ 60%`, `red ≈ 25%`, `green ≈ 15%`. `largest_slice=blue`, `cached=false`. |
+| 2 | Cùng PDF A và vùng, phiên vẫn có quyền | Các tỷ lệ và lát lớn nhất giữ nguyên. `cached=true` vì dữ liệu biểu đồ được đọc từ cache. Tool vẫn kiểm tra quyền tải PDF. |
+| 3 | PDF B có cùng text layer, góc xanh dương, đỏ và xanh lá là 90°, 54°, 216° | `blue ≈ 25%`, `red ≈ 15%`, `green ≈ 60%`. `largest_slice=green`, `cached=false` khi chưa đọc PDF B. |
+| 4 | PDF có ba lát bằng nhau, mỗi lát 120° | Mỗi lát khoảng 33,33%. `largest_slice=null` vì chênh lệch giữa hai lát dẫn đầu không vượt 0,5 điểm phần trăm. |
+
+Chạy lại các ví dụ bằng `uv run pytest -q tests/test_pie_chart.py`. Test dựng PDF tại chỗ và xác nhận màu lớn nhất, tỷ lệ, nguồn trang, cache, trường hợp lát bằng nhau và hình tròn thiếu một phần.

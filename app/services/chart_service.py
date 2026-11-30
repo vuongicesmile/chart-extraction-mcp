@@ -295,6 +295,7 @@ class ChartService:
                     "chart.cache: %s | Cache đang tắt, chạy trích xuất lại.", reference.chart_id
                 )
             if data is None:
+                # Dùng hình học vector trước để đọc tỷ lệ từ PDF mà không cần OCR hay gửi ảnh.
                 if chart.sectors:
                     data = read_pie(chart.sectors)
                 elif chart.bars:
@@ -346,6 +347,7 @@ class ChartService:
                         conflicts = known and any(
                             guessed.get(key) != value for key, value in known.items()
                         )
+                        # Giữ số đã đọc từ nhãn nếu Vision đưa kết quả mâu thuẫn.
                         if conflicts and fallback.status == "ok":
                             data.warnings.append(
                                 "Vision disagreed with printed labels; kept the original values."
