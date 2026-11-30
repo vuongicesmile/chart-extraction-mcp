@@ -124,6 +124,7 @@ def detect(
             candidates.append((tuple(zone), plot, bars, "bar", ()))
     for plot, sectors in find_pies(drawings):
         x0, y0, x1, y1 = plot
+        # Nới hộp để giữ tiêu đề gần hình và tạo vùng nguồn đủ rộng cho liên kết ngữ cảnh.
         zone = pymupdf.Rect(x0 - 15, y0 - 30, x1 + 15, y1 + 12) & page.rect
         candidates.append((tuple(zone), plot, (), "pie", sectors))
     image_boxes = [pymupdf.Rect(info["bbox"]) & page.rect for info in page.get_image_info()[:24]]
@@ -135,6 +136,7 @@ def detect(
         context = context_for(box, lines)
         if raster_groups(render(page, box, 320))[0]:
             candidates.append((box, box, (), "bar", ()))
+        # Caption hoặc một ảnh duy nhất khi bật Vision giúp giữ lại biểu đồ chưa phân loại được.
         elif context.caption or (vision_enabled and len(image_boxes) == 1):
             candidates.append((box, box, (), "candidate", ()))
     result = []

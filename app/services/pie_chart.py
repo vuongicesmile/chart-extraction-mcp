@@ -34,6 +34,7 @@ def read_sector(drawing: dict) -> Sector | None:
     # drawing lấy từ page.get_drawings(), fill là RGB chuẩn hóa về khoảng 0–1.
     items = drawing["items"]
     color = drawing.get("fill")
+    # Bỏ nét trang trí thiếu màu tô hoặc hình quá phức tạp để hạn chế nhận sai thành lát.
     if not color or len(color) != 3 or not 3 <= len(items) <= 8:
         return None
     # Một lát bắt đầu bằng đoạn thẳng từ tâm, tiếp theo là cung Bézier và đoạn về tâm.
@@ -44,8 +45,10 @@ def read_sector(drawing: dict) -> Sector | None:
     if center.distance_to(items[-1][2]) > 0.8:
         return None
     radius = start.distance_to(center)
+    # Giới hạn kích thước để loại dấu chấm và các hình lớn bất thường trên trang.
     if radius < 20 or radius > 1400:
         return None
+    # PyMuPDF trả tọa độ xấp xỉ, nên cho sai số tăng theo kích thước cung.
     tolerance = max(0.8, radius * 0.02)
     sweep = 0.0
     previous = start
@@ -76,7 +79,7 @@ def read_sector(drawing: dict) -> Sector | None:
 
 
 def find_pies(drawings: list[dict]) -> list[tuple[Box, tuple[Sector, ...]]]:
-    # Gom các lát có cùng tâm và bán kính sau khi làm tròn theo điểm PDF.
+    # Làm tròn tâm và bán kính để các lát chung vòng vẫn ghép được khi tọa độ có sai số nhỏ.
     groups = defaultdict(list)
     for drawing in drawings[:4000]:
         sector = read_sector(drawing)
@@ -97,7 +100,7 @@ def find_pies(drawings: list[dict]) -> list[tuple[Box, tuple[Sector, ...]]]:
             for a, b in zip(ordered, ordered[1:] + ordered[:1], strict=True)
         ):
             continue
-        # Tổng góc phải phủ kín vòng tròn trong sai số 1,5°.
+        # Loại vòng thiếu lát để tránh lấy tổng 360° làm mẫu số cho biểu đồ chưa đủ dữ liệu.
         if abs(sum(abs(w.sweep) for w in ordered) - 360) > 1.5:
             continue
         x, y, r = ordered[0].x, ordered[0].y, ordered[0].radius
@@ -125,7 +128,7 @@ def read_pie(sectors: tuple[Sector, ...]) -> ChartData:
         for w, label, code in zip(sectors, labels, hex_codes, strict=True)
     ]
     ordered = sorted(values, key=lambda point: point.value, reverse=True)
-    # Chỉ công bố lát lớn nhất nếu hơn lát đứng thứ hai trên 0,5 điểm phần trăm.
+    # Chừa 0,5 điểm phần trăm vì sai số đo góc có thể đảo thứ tự hai lát gần bằng nhau.
     largest = ordered[0].label if ordered[0].value - ordered[1].value > 0.5 else None
     return ChartData(
         chart_type="pie",
