@@ -41,7 +41,9 @@ class ChartList(BaseModel):
 
 class DataPoint(BaseModel):
     label: str
-    # Cùng một nhãn năm có thể có nhiều cột, mỗi cột thuộc một chuỗi khác nhau.
+    # Thay đổi — Giữ tên chuỗi để tách các cột cùng nhãn năm trong biểu đồ ghép.
+    # Đầu vào — Tên từ chú giải, ví dụ "Bắc", hoặc None cho biểu đồ một chuỗi.
+    # Đầu ra — series="Bắc" hoặc null trong từng DataPoint.
     series: str | None = None
     value: float | None = None
     # Thay đổi — Lưu mã màu gốc để đối chiếu các lát có tên màu gần giống nhau.
@@ -69,17 +71,28 @@ class ChartData(BaseModel):
     values: list[DataPoint] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
+    # Thay đổi — Chuẩn bị các dòng để model giữ nguyên nhãn, số, đơn vị và dấu ước lượng.
+    # Đầu vào — ChartData.unit và ChartData.values. Đầu ra — Danh sách chuỗi theo thứ tự gốc.
     def display_values(self) -> list[str]:
+        # Chuẩn hóa khoảng trắng để "%" đứng sát số. Ví dụ "%" → "%", "tỷ đồng" → " tỷ đồng".
         suffix = "%" if self.unit == "%" else f" {self.unit}" if self.unit else ""
+        # Gom kết quả thành list[str] mới để giữ dữ liệu thô trong self.values cho người gọi API.
         rows = []
+        # Duyệt lần lượt từng DataPoint để giữ cùng thứ tự giữa JSON và dòng hiển thị.
         for point in self.values:
-            # Giữ tên chuỗi trong dòng gửi model để các cột chung nhãn không bị nhập làm một.
+            # Ghép nhãn với chuỗi để phân biệt các cột. Ví dụ "2024" + "Bắc" → "2024 (Bắc)".
             label = f"{point.label} ({point.series})" if point.series else point.label
+            # Nếu value=None, nhánh này giữ chỗ cho mục cần đối chiếu lại trong PDF.
             if point.value is None:
+                # Ví dụ nhãn "T8" với giá trị chưa đọc được tạo ra "T8: ?".
                 rows.append(f"{label}: ?")
+                # Chuyển sang điểm kế tiếp vì None không thể đưa vào định dạng số .12g.
                 continue
+            # Đọc evidence để giữ độ chắc chắn. Giá trị theo trục hoặc góc tạo tiền tố "≈".
             estimate = "≈" if point.evidence in ("axis_estimate", "sector_estimate") else ""
+            # Ghép nhãn, tiền tố, số và đơn vị. Ví dụ blue, 60.0 và "%" tạo "blue: ≈60%".
             rows.append(f"{label}: {estimate}{point.value:.12g}{suffix}")
+        # Trả toàn bộ dòng đã ghép để caller đưa thẳng vào Extraction và phản hồi MCP.
         return rows
 
 
@@ -89,6 +102,8 @@ class Extraction(BaseModel):
     source: Source
     context: ChartContext
     chart: ChartData
+    # Thay đổi — Gửi thêm dòng sẵn để hiển thị, hạn chế model ghép nhầm chuỗi hoặc đổi đơn vị.
+    # Đầu vào — Danh sách từ ChartData.display_values(). Đầu ra — Mảng chuỗi trong JSON MCP.
     display_values: list[str]
     cached: bool
 
