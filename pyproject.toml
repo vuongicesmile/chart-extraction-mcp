@@ -15,7 +15,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
+dev = [
+    "pytest>=8,<10",
+    # ReportLab dựng PDF vector có góc đã biết để bài thử có dữ liệu đối chứng.
+    # Đầu vào — Ràng buộc phiên bản 4.x. Đầu ra — Dependency của nhóm dev.
+    "reportlab>=4,<5",
+    "ruff>=0.12,<1",
+]
 
 [tool.ruff]
 line-length = 100
