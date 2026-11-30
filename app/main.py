@@ -35,6 +35,8 @@ def create_app(settings: Settings | None = None, transport=None):
     )
     mcp = FastMCP(
         "Chart Extraction",
+        # Thay đổi — Công bố hỗ trợ hình tròn để model biết khi nào nên gọi MCP.
+        # Đầu vào — Câu hỏi biểu đồ PDF. Đầu ra — Hướng dẫn khi client bắt tay MCP.
         instructions="Read and cite on-demand bar and pie charts from Open WebUI PDFs.",
         json_response=True,
         stateless_http=True,

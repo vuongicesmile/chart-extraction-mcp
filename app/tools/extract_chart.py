@@ -10,6 +10,8 @@ from app.tools.session import call
 
 
 def register(mcp: FastMCP, service: ChartService) -> None:
+    # Thay đổi — Công bố cả hình tròn trong mô tả tool để model chọn đúng công cụ.
+    # Đầu vào — UUID, câu hỏi, trang hoặc chart_id. Đầu ra — Extraction có nguồn và số liệu.
     @mcp.tool()
     async def extract_chart(
         file_id: UUID,

@@ -96,3 +96,7 @@ Hai PDF giả lập có cùng text layer và khác lát màu chiếm 60%. Đây 
 | 4 | PDF có ba lát bằng nhau, mỗi lát 120° | Mỗi lát khoảng 33,33%. `largest_slice=null` vì chênh lệch giữa hai lát dẫn đầu không vượt 0,5 điểm phần trăm. |
 
 Chạy lại các ví dụ bằng `uv run pytest -q tests/test_pie_chart.py`. Test dựng PDF tại chỗ và xác nhận màu lớn nhất, tỷ lệ, nguồn trang, cache, trường hợp lát bằng nhau và hình tròn thiếu một phần.
+
+### Ghi chú về dependency của PR
+
+`pyproject.toml` thêm ReportLab vào nhóm dev để fixture dựng PDF theo góc đặt trước. `uv.lock` lưu ReportLab 4.5.1, phụ thuộc `charset-normalizer` 3.5.2, tham chiếu Pillow và các artifact tương ứng. Đầu vào là ràng buộc ReportLab 4.x. Đầu ra là phiên bản cố định để môi trường thử có thể tái tạo cùng PDF.

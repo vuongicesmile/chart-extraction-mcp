@@ -17,6 +17,8 @@ from app.settings import Settings
 COLORS = ("#3169C3", "#D65940", "#55A868")
 
 
+# Dựng fixture tại chỗ để cùng bộ màu và text layer có thể kiểm thử nhiều góc khác nhau.
+# Đầu vào — Các góc theo độ, ví dụ (216, 90, 54). Đầu ra — Byte của PDF vector một trang.
 def pie_pdf(angles):
     data = io.BytesIO()
     pdf = canvas.Canvas(data, pagesize=(640, 480))
@@ -24,6 +26,7 @@ def pie_pdf(angles):
     pdf.drawString(45, 435, "Synthetic pie chart for visual PDF testing")
     start = 0
     for color, angle in zip(COLORS, angles, strict=True):
+        # Cộng góc để lát sau nối vào lát trước, tạo vòng kín nếu tổng là 360°.
         pdf.setFillColor(color)
         pdf.wedge(185, 75, 455, 345, start, angle, stroke=0, fill=1)
         start += angle
@@ -31,6 +34,8 @@ def pie_pdf(angles):
     return data.getvalue()
 
 
+# Dùng hai bộ góc để phát hiện trường hợp hệ thống trả cùng đáp án từ text layer giống nhau.
+# Đầu vào — Hai bộ góc. Đầu ra mong đợi — Lát trội lần lượt là blue và green.
 @pytest.mark.parametrize(
     ("angles", "expected"), [((216, 90, 54), "blue"), ((90, 54, 216), "green")]
 )
@@ -41,6 +46,8 @@ def test_same_pdf_text_different_geometry_changes_mcp_answer(tmp_path, angles, e
 
     identifier = str(uuid4())
 
+    # Mock endpoint xác thực và tải PDF để đo đúng đường MCP mà không cần tài khoản thật.
+    # Đầu vào — GET auth hoặc nội dung UUID đã tạo. Đầu ra — Phiên hợp lệ hoặc byte fixture.
     def upstream(request):
         if request.url.path == "/api/v1/auths/":
             return httpx.Response(200, json={"id": "reader"})
@@ -53,6 +60,7 @@ def test_same_pdf_text_different_geometry_changes_mcp_answer(tmp_path, angles, e
         allowed_hosts="testserver",
     )
     with TestClient(create_app(settings, transport=httpx.MockTransport(upstream))) as client:
+        # Kiểm tra discovery trước để dùng chart_id thực tế thay vì giả định tọa độ vùng.
         listed = rpc(
             client,
             "tools/call",
@@ -63,6 +71,7 @@ def test_same_pdf_text_different_geometry_changes_mcp_answer(tmp_path, angles, e
         ).json()["result"]["structuredContent"]["charts"]
         [chart] = listed
         assert chart["kind"] == "pie"
+        # Đọc qua MCP để xác nhận loại, lát trội, nguồn và dấu ước lượng ở đầu ra có cấu trúc.
         args = {
             "file_id": identifier,
             "chart_id": chart["chart_id"],
@@ -85,6 +94,8 @@ def test_same_pdf_text_different_geometry_changes_mcp_answer(tmp_path, angles, e
         assert values[expected] == 60.0
         assert sum(values.values()) == pytest.approx(100.0)
         assert all(point["evidence"] == "sector_estimate" for point in result["chart"]["values"])
+        # Gọi lại cùng tệp và vùng để bắt hồi quy khiến kết quả đã lưu bị trích xuất lại.
+        # Đầu vào — Cùng đối số. Đầu ra mong đợi — cached=true.
         cached = rpc(
             client,
             "tools/call",
@@ -96,17 +107,23 @@ def test_same_pdf_text_different_geometry_changes_mcp_answer(tmp_path, angles, e
         assert cached["cached"]
 
 
+# Tổng 270° kiểm tra vòng bị khuyết không được chuyển thành một biểu đồ hoàn chỉnh.
+# Đầu vào — Ba lát 90°. Đầu ra mong đợi — Không có ứng viên hình tròn.
 def test_incomplete_circle_is_not_a_pie():
     with pymupdf.open(stream=pie_pdf((90, 90, 90)), filetype="pdf") as parsed:
         assert not detect(parsed[0], text_lines(parsed[0]))
 
 
+# Kiểm tra sai số làm tròn không tạo một lát lớn nhất giả khi ba lát có cùng góc.
+# Đầu vào — Ba lát 120°. Đầu ra mong đợi — largest_slice=None.
 def test_equal_largest_slices_do_not_claim_a_winner():
     with pymupdf.open(stream=pie_pdf((120, 120, 120)), filetype="pdf") as parsed:
         [chart] = detect(parsed[0], text_lines(parsed[0]))
         assert read_pie(chart.sectors).largest_slice is None
 
 
+# Dùng PDF ảnh để kiểm tra Vision nhận lát trội mà vẫn để trống số chưa đọc được.
+# Đầu vào — Hình raster và phản hồi Vision giả lập. Đầu ra — partial, green và value=None.
 def test_raster_pie_uses_opt_in_vision_without_fabricating_percentages(tmp_path):
     import json
 

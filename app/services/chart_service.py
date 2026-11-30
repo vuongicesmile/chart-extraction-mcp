@@ -17,6 +17,8 @@ from app.services.pie_chart import read_pie
 from app.settings import Settings
 
 CHART_ID = re.compile(r"p([1-9]\d{0,6})-[a-f0-9]{16}")
+# Thay đổi — Phiên bản tham gia khóa cache vì thuật toán mới trả thêm dữ liệu hình tròn.
+# Đầu vào — PDF cũ và phiên bản mới. Đầu ra — Khóa mới để trích xuất theo schema hiện tại.
 EXTRACTOR_VERSION = "5"
 
 
@@ -26,6 +28,8 @@ class LocatedChart:
     lines: list[TextLine]
 
 
+# Truyền cờ Vision xuyên suốt để danh sách giữ đúng các ứng viên có thể đọc dự phòng.
+# Đầu vào — PDF, trang bắt đầu, giới hạn và cờ Vision. Đầu ra — ChartList có next_page.
 def scan(document: ResolvedPDF, start: int, limit: int, vision_enabled: bool) -> ChartList:
     with open_pdf(document.content) as pdf:
         page_at(pdf, start)
@@ -43,6 +47,8 @@ def scan(document: ResolvedPDF, start: int, limit: int, vision_enabled: bool) ->
         )
 
 
+# Dùng cùng cờ với bước liệt kê để mã ứng viên được phân giải nhất quán khi trích xuất.
+# Đầu vào — PDF, trang, mã vùng tùy chọn và cờ Vision. Đầu ra — Vùng đã chọn và chữ trên trang.
 def locate(
     document: ResolvedPDF, number: int, chart_id: str | None, vision_enabled: bool
 ) -> LocatedChart:
@@ -85,12 +91,15 @@ class ChartService:
         self.files = FileResolver(settings, http)
         self.cache = ChartCache(settings.cache_path, settings.cache_ttl_hours)
         self.cache_locks = [asyncio.Lock() for _ in range(32)]
+        # Chỉ đánh dấu sẵn sàng khi đủ thông tin kết nối để tránh yêu cầu Vision thiếu cấu hình.
+        # Đầu vào — URL, khóa và model. Đầu ra — True khi có đủ ba giá trị.
         self.vision_enabled = bool(
             settings.vision_base_url and settings.vision_api_key and settings.vision_model
         )
 
     async def list(self, file_id: UUID, start: int, authorization: str) -> ChartList:
         document = await self.files.resolve(file_id, authorization)
+        # Giữ cùng quy tắc phát hiện với extract; UUID và trang đầu tạo danh sách vùng hợp lệ.
         return await asyncio.to_thread(
             pdf_call, scan, document, start, self.settings.max_pages_per_scan, self.vision_enabled
         )
@@ -123,6 +132,7 @@ class ChartService:
     async def get_source(self, file_id: UUID, chart_id: str, authorization: str) -> ChartSource:
         document = await self.files.resolve(file_id, authorization)
         page = self.chart_page(None, chart_id)
+        # Phân giải lại mã bằng cùng cấu hình để trả đúng trang và hộp nguồn cho ứng viên Vision.
         result = await asyncio.to_thread(
             pdf_call, locate, document, page, chart_id, self.vision_enabled
         )
@@ -143,6 +153,7 @@ class ChartService:
         # Always ask Open WebUI for authorized bytes before touching the shared cache.
         document = await self.files.resolve(file_id, authorization)
         page = self.chart_page(page_number, chart_id)
+        # Bước định vị dùng cùng cờ với list; PDF đã xác thực và mã vùng tạo LocatedChart.
         result = await asyncio.to_thread(
             pdf_call, locate, document, page, chart_id, self.vision_enabled
         )
@@ -165,6 +176,7 @@ class ChartService:
             cached = data is not None
             if data is None:
                 # Dùng hình học vector trước để đọc tỷ lệ từ PDF mà không cần OCR hay gửi ảnh.
+                # Đầu vào — Tuple Sector hoặc hộp cột. Đầu ra — ChartData hoặc trạng thái chưa đọc.
                 if chart.sectors:
                     data = read_pie(chart.sectors)
                 elif chart.bars:
@@ -183,6 +195,7 @@ class ChartService:
                         page,
                         chart.reference.bbox,
                     )
+                    # Nhánh OCR cột cần ứng viên có dạng cột để tránh đọc nhầm ảnh tròn.
                     if not chart.bars and chart.reference.kind == "bar":
                         data = await asyncio.to_thread(
                             read_raster,
