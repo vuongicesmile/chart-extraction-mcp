@@ -24,6 +24,8 @@ class DetectedChart:
     plot: Box
     bars: tuple[Box, ...]
     context: ChartContext
+    # Thay đổi — Giữ hình học lát để service tính % từ vector đã kiểm tra.
+    # Đầu vào — Các Sector từ find_pies(). Đầu ra — Tuple lát hoặc () nếu không có.
     sectors: tuple[Sector, ...] = ()
 
 
@@ -76,11 +78,13 @@ def raster_groups(png: bytes) -> tuple[list[tuple[Box, ...]], tuple[int, int]]:
             x += length
     rectangles = []
     for (x0, x1, _), ys in colors.items():
-        # Gridlines can change the fill color for up to two rows at this resolution.
+        # Thay đổi — Cho phép ngắt tối đa hai hàng để đường lưới không chẻ đôi một cột.
+        # Đầu vào — Các hàng có cùng dải X và màu. Đầu ra — Hộp cột qua các đoạn nối được.
         top = bottom = ys[0]
         count = 1
         for y in ys[1:]:
             if y - bottom > 3:
+                # Khe lớn tạo một hộp mới. Chỉ lưu hộp có ít nhất chín hàng màu thật.
                 if count >= 9:
                     rectangles.append((x0, top, x1, bottom + 1))
                 top = y
@@ -91,6 +95,7 @@ def raster_groups(png: bytes) -> tuple[list[tuple[Box, ...]], tuple[int, int]]:
             rectangles.append((x0, top, x1, bottom + 1))
     # Different series may use different colors.
     bars = group_bars(rectangles, width * 0.25)
+    # Đầu vào — Số dải màu, hộp và cụm. Đầu ra — Log để tìm bước bỏ sót cột.
     logger.debug(
         "chart.raster: Ảnh %d×%d px, %d dải màu, %d hộp ứng viên, %d nhóm cột.",
         width,
@@ -102,6 +107,8 @@ def raster_groups(png: bytes) -> tuple[list[tuple[Box, ...]], tuple[int, int]]:
     return bars, (width, height)
 
 
+# Thay đổi — Nhận cờ Vision để giữ ảnh có thể đọc bằng bộ xử lý dự phòng.
+# Đầu vào — Một trang, các dòng chữ và cờ Vision. Đầu ra — Danh sách DetectedChart.
 def detect(
     page: pymupdf.Page, lines: list[TextLine], vision_enabled: bool = False
 ) -> list[DetectedChart]:
@@ -142,12 +149,17 @@ def detect(
             for line in lines
         )
         if has_labels and not any(overlaps(plot, row[1]) > 0.7 for row in candidates):
+            # Dùng cùng cấu trúc ứng viên cho mọi loại. Cột có bars và tuple sectors rỗng.
             candidates.append((tuple(zone), plot, bars, "bar", ()))
+    # Tìm vòng tròn từ nét vector để trích góc trực tiếp từ PDF.
+    # Đầu vào — drawings. Đầu ra — Vùng hình tròn và bộ Sector cho mỗi nhóm kín.
     for plot, sectors in find_pies(drawings):
         x0, y0, x1, y1 = plot
         # Nới hộp để giữ tiêu đề gần hình và tạo vùng nguồn đủ rộng cho liên kết ngữ cảnh.
         zone = pymupdf.Rect(x0 - 15, y0 - 30, x1 + 15, y1 + 12) & page.rect
         candidates.append((tuple(zone), plot, (), "pie", sectors))
+    # Lọc kích thước trước để đếm đúng số ảnh có thể là biểu đồ và bỏ qua hình nhỏ.
+    # Đầu vào — Hộp ảnh nhúng. Đầu ra — Các hộp từ 100×65 pt còn nằm trong trang.
     image_boxes = [pymupdf.Rect(info["bbox"]) & page.rect for info in page.get_image_info()[:24]]
     image_boxes = [rect for rect in image_boxes if rect.width >= 100 and rect.height >= 65]
     for rect in image_boxes:
@@ -156,11 +168,14 @@ def detect(
             continue
         context = context_for(box, lines)
         if raster_groups(render(page, box, 320))[0]:
+            # Ảnh có hình học cột được gắn kind=bar; tọa độ cột cụ thể sẽ đọc lại ở bước OCR.
             candidates.append((box, box, (), "bar", ()))
         # Caption hoặc một ảnh duy nhất khi bật Vision giúp giữ lại biểu đồ chưa phân loại được.
         elif context.caption or (vision_enabled and len(image_boxes) == 1):
             candidates.append((box, box, (), "candidate", ()))
     result = []
+    # Chuyển cả tuple lát vào kết quả để các bước đọc sau giữ đúng dữ liệu của ứng viên đã chọn.
+    # Đầu vào — Ứng viên theo tọa độ trang. Đầu ra — DetectedChart có sectors tương ứng.
     for box, plot, bars, kind, sectors in sorted(
         candidates, key=lambda row: (row[0][1], row[0][0])
     ):

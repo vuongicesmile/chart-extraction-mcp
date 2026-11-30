@@ -46,12 +46,15 @@ def test_does_not_invent_values_without_labels_or_scale(sample_pdf):
     assert all(point.value is None for point in data.values)
 
 
+# Thử cả ảnh thiếu chú giải vì gán Bắc/Nam khi thiếu bằng chứng sẽ trả số liệu sai.
+# Đầu vào — Hai nhóm cột, có hoặc thiếu ô màu. Đầu ra — Bốn cặp đúng hoặc unsupported.
 @pytest.mark.parametrize("has_legend", (True, False))
 def test_grouped_raster_bars_require_a_verified_legend(monkeypatch, has_legend):
     image = Image.new("RGB", (320, 180), "white")
     draw = ImageDraw.Draw(image)
     blue, orange = (20, 90, 180), (250, 120, 10)
     lines = []
+    # Dựng màu và tọa độ đã biết để kiểm tra ánh xạ hình học độc lập với lỗi Tesseract.
     for x, top, color, value in [
         (40, 80, blue, "42"),
         (60, 90, orange, "38"),
@@ -67,9 +70,11 @@ def test_grouped_raster_bars_require_a_verified_legend(monkeypatch, has_legend):
         ]
     )
     if has_legend:
+        # Ô màu nằm trước tên chuỗi để pipeline xác định màu nào là Bắc hoặc Nam.
         for name, y, color in [("Bắc", 20, blue), ("Nam", 32, orange)]:
             draw.rectangle((248, y - 2, 266, y + 2), fill=color)
             lines.append(TextLine(name, (270, y - 4, 286, y + 4), 8, False))
+    # Cố định chữ OCR để chỉ kiểm tra thuật toán nhóm và ghép chú giải.
     monkeypatch.setattr("app.services.chart_extractor.ocr_chart_labels", lambda *_: lines)
     monkeypatch.setattr("app.services.chart_extractor.ocr_tile", lambda *_: "")
     bbox = (0, 0, 320, 180)
@@ -80,6 +85,7 @@ def test_grouped_raster_bars_require_a_verified_legend(monkeypatch, has_legend):
     png = io.BytesIO()
     image.save(png, format="PNG")
     result = read_raster(chart, png.getvalue(), "vie+eng")
+    # Có đủ bằng chứng thì Hình 2 giữ đúng từng chuỗi, thiếu chú giải thì trả values=[].
     if has_legend:
         assert result.status == "ok"
         assert result.display_values() == [
@@ -93,6 +99,8 @@ def test_grouped_raster_bars_require_a_verified_legend(monkeypatch, has_legend):
         assert result.values == []
 
 
+# Kiểm chứng tích hợp Tesseract cho hai ảnh để phát hiện mất số hoặc đơn vị do lưới.
+# Đầu vào — PNG cột, có hoặc thiếu lưới. Đầu ra mong đợi — Bộ 25/50/75 và đơn vị USD.
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="Requires Tesseract")
 @pytest.mark.parametrize("grid", [False, True])
 def test_ocr_reads_raster_chart(grid):

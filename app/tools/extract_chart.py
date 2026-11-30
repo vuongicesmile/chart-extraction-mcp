@@ -10,12 +10,16 @@ from app.tools.session import call
 
 
 def register(mcp: FastMCP, service: ChartService) -> None:
+    # Thay đổi — Cho model chỉ gửi số hình khi chat đã có PDF, giảm nguy cơ tự đoán UUID.
+    # Đầu vào — Ví dụ {"chart_number": 6}. Đầu ra — Extraction có số liệu và nguồn PDF.
     @mcp.tool()
     async def extract_chart(
         ctx: Context,
+        # UUID là tùy chọn vì service có thể tự tìm từ ID chat và tin nhắn.
         file_id: UUID | None = None,
         page_number: Annotated[int, Field(ge=1)] | None = None,
         chart_id: str | None = None,
+        # Số hình là số trong chú thích. question bổ sung ngữ cảnh và có thể để trống.
         chart_number: Annotated[int, Field(ge=1)] | None = None,
         question: Annotated[str, Field(max_length=600)] = "",
     ) -> Extraction:
@@ -32,9 +36,11 @@ def register(mcp: FastMCP, service: ChartService) -> None:
         compare counts only; computing rates also requires the totals for each category.
         Cite source.url and source.page, and leave unknown values unknown.
         """
+        # Open WebUI chuyển ID trong header để tool biết nên nối với lượt chat nào.
+        # Đầu vào — Request MCP. Đầu ra — Header metadata hoặc dict rỗng.
         request = ctx.request_context.request
         headers = request.headers if request is not None else {}
-        # call() chuyển phiên Open WebUI và các đối số từ MCP sang ChartService.extract().
+        # call chuyển phiên và metadata để service tìm PDF rồi kiểm tra quyền đọc.
         return await call(
             ctx,
             service.extract,

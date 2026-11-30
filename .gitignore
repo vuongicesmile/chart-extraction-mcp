@@ -1,8 +1,10 @@
 .env
 .env.*
 !.env.example
+# Giữ mẫu trong Git để dựng được môi trường local từ checkout mới.
 !.env.local.example
 .venv/
+# Các thư mục sinh ra khi build để cài đặt local, tách khỏi source đưa lên PR.
 dist/
 build/
 *.egg-info/

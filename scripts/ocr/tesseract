@@ -1,6 +1,10 @@
 #!/bin/sh
+# Thay đổi — Cho Python host dùng Tesseract trong container khi máy chưa cài binary native.
+# Đầu vào — Đối số Tesseract và PNG qua stdin. Đầu ra — Văn bản hoặc TSV trên stdout.
 set -eu
 
+# Định vị đúng Compose project. Docker Desktop có thể đặt lệnh trong ~/.local/bin.
 cd "$(dirname "$0")/../.."
 docker_bin=$(command -v docker || printf '%s\n' "$HOME/.local/bin/docker")
+# Tắt TTY để giữ byte PNG và dữ liệu máy đọc chính xác khi chuyển stdin/stdout.
 exec "$docker_bin" compose exec -T chart-mcp tesseract "$@"

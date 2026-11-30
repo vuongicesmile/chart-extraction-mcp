@@ -154,10 +154,13 @@ def test_mcp_streamable_http_discovery_permissions_source_and_cache(tmp_path, sa
         assert len(file_calls) == 5
 
 
+# Thử end-to-end bằng MCP vì model thường chỉ truyền số hình và metadata chat.
+# Đầu vào — Hai hình nằm đảo thứ tự, tệp ở nhánh chat. Đầu ra — Đúng trang hoặc lỗi rõ ràng.
 def test_chart_number_and_pdf_from_chat_branch(tmp_path):
     file_id, other_id, chat_id, user_id, reply_id, followup_id = (str(uuid4()) for _ in range(6))
     attachment = {"id": file_id, "name": "report.pdf", "type": "file"}
     other = {"id": other_id, "name": "other.pdf", "type": "file"}
+    # In Hình 2 trước Hình 1 để test phát hiện nhầm số caption với số trang hoặc vị trí.
     with (
         pymupdf.open() as pdf,
         pymupdf.open(stream=bar_pdf((10, 30, 80), figure=2)) as first,
@@ -167,6 +170,7 @@ def test_chart_number_and_pdf_from_chat_branch(tmp_path):
         pdf.insert_pdf(second)
         content = pdf.tobytes()
 
+    # Cố ý đặt tệp khác ở cấp chat để bắt hồi quy bỏ qua tệp của nhánh đang hỏi.
     chat = {
         "files": [other],
         "history": {
@@ -179,6 +183,7 @@ def test_chart_number_and_pdf_from_chat_branch(tmp_path):
     }
     downloads = []
 
+    # Mock quyền chat riêng với xác thực phiên để chứng minh bearer hợp lệ vẫn có thể bị từ chối.
     def upstream(request):
         allowed = request.headers["Authorization"] == "Bearer allowed"
         if request.url.path == "/api/v1/auths/":
@@ -201,6 +206,7 @@ def test_chart_number_and_pdf_from_chat_branch(tmp_path):
         return rpc(client, "tools/call", params, request_headers).json()["result"]
 
     with TestClient(app) as client:
+        # Chỉ dùng câu hỏi, kỳ vọng Hình 1 nằm ở trang 3.
         first = extract(client, "Biểu đồ số 1 có những số liệu gì?", headers)["structuredContent"]
         assert first["source"]["page"] == 3
         assert first["chart"]["unit"] == "USD"
@@ -210,6 +216,7 @@ def test_chart_number_and_pdf_from_chat_branch(tmp_path):
             ("Q2", 50),
             ("Q3", 75),
         ]
+        # Câu nối tiếp dùng tệp từ lượt trước và đối số chart_number=2.
         second = extract(
             client,
             "Còn biểu đồ kia?",
@@ -218,9 +225,11 @@ def test_chart_number_and_pdf_from_chat_branch(tmp_path):
         )["structuredContent"]
         assert second["source"]["page"] == 1
         assert [row["value"] for row in second["chart"]["values"]] == [10, 30, 80]
+        # Trường hợp model truyền cả trang sai phải trả lỗi thay vì lấy số của Hình 2.
         mismatch = extract(client, "Chart 1", headers, chart_number=1, page_number=1)
         assert mismatch["isError"]
         assert "numbered 2, not 1" in mismatch["content"][0]["text"]
+        # Từ chối chat ngoài quyền và chat có nhiều tệp, tránh tải PDF khi chưa chọn được nguồn.
         denied = extract(client, "Chart 1", {**headers, "Authorization": "Bearer viewer"})
         assert denied["isError"]
         assert "Chat unavailable" in denied["content"][0]["text"]

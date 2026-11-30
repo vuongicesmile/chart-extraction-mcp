@@ -36,7 +36,8 @@ def create_app(settings: Settings | None = None, transport=None):
     )
     mcp = FastMCP(
         "Chart Extraction",
-        # RAG thường chỉ thấy caption, nên model cần gọi MCP trước khi kết luận về số liệu.
+        # Thay đổi — Nhắc model gọi MCP vì RAG có thể chỉ thấy caption của hình.
+        # Đầu vào — "Biểu đồ 1 có số gì?". Đầu ra mong đợi — chart_number=1 và link source.url.
         instructions=(
             "When the user asks about data in a chart in an attached PDF, always call "
             "extract_chart before answering, even if the retrieved PDF text has no chart data. "
@@ -100,7 +101,8 @@ def create_app(settings: Settings | None = None, transport=None):
 
     @asynccontextmanager
     async def app_lifespan(current_app):
-        # Bỏ khởi tạo SQLite khi tắt cache để phiên debug tránh tạo tệp cache thừa.
+        # Thay đổi — Bỏ khởi tạo SQLite khi debug để tránh tạo tệp cache thừa.
+        # Đầu vào — chart_cache_enabled. Đầu ra — Tệp cache chỉ được mở khi cờ là True.
         if settings.chart_cache_enabled:
             await asyncio.to_thread(service.cache.initialize)
         async with http, previous_lifespan(current_app):
@@ -114,10 +116,14 @@ def create_app(settings: Settings | None = None, transport=None):
 if __name__ == "__main__":
     import uvicorn
 
+    # Thay đổi — Cấu hình log cho app để xem từng bước mà vẫn giữ ẩn log HTTP thường lệ.
+    # Đầu vào — CHART_LOG_LEVEL=DEBUG. Đầu ra — Log DEBUG của app, httpx ở WARNING.
     settings = Settings()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("app").setLevel(settings.chart_log_level)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Dùng lại Settings đã nạp và cho phép chỉnh địa chỉ chạy local bằng HOST, PORT.
+    # Ví dụ .env.local đặt PORT=8767 để nhận request mà không trùng với container cổng 8765.
     uvicorn.run(
         create_app(settings),
         host=os.getenv("HOST", "127.0.0.1"),

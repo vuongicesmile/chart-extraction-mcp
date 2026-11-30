@@ -22,6 +22,8 @@ def test_detects_vector_bar_chart_at_one_based_page():
         assert detect(page, text_lines(page)) == found
 
 
+# Dùng cả hai PNG để bắt hồi quy đường lưới chia một cột thành nhiều hộp.
+# Đầu vào — grid có hoặc không. Đầu ra mong đợi — Đúng một vùng kind=bar dạng ảnh.
 @pytest.mark.parametrize("grid", [False, True])
 def test_detects_embedded_bar_chart(grid):
     with open_pdf(bar_pdf(raster=True, grid=grid)) as doc:

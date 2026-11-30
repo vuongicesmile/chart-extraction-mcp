@@ -17,10 +17,14 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8,<10",
+    # ReportLab dựng PDF vector có góc đã biết để bài thử có dữ liệu đối chứng.
+    # Đầu vào — Ràng buộc phiên bản 4.x. Đầu ra — Dependency của nhóm dev.
     "reportlab>=4,<5",
     "ruff>=0.12,<1",
 ]
 
+# Chỉ đóng gói app vì build sau khi chạy local có thể thấy data/ và nhận nhầm là package.
+# Đầu ra — Wheel chứa app và các package con; thư mục cache nằm ngoài gói.
 [tool.setuptools.packages.find]
 include = ["app", "app.*"]
 

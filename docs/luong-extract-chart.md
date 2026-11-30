@@ -164,3 +164,16 @@ values.append(point)
 - [Nhận diện hình chữ nhật từ ảnh](../app/services/chart_detector.py)
 - [OCR, ghép nhãn và đọc số từng cột](../app/services/chart_extractor.py)
 - [Schema JSON và định dạng `display_values`](../app/schemas/chart.py)
+
+## Ghi chú cho các thay đổi cấu hình và công cụ phát triển
+
+| Tệp hoặc nhóm cấu hình | Thay đổi và lý do | Đầu vào | Đầu ra |
+| --- | --- | --- | --- |
+| [`.vscode/launch.json`](../.vscode/launch.json), profile **Python local** | VS Code chạy đúng môi trường của repo để debug luồng từ Open WebUI. Cờ DEBUG và tắt cache giúp mỗi lượt đi qua đủ bước trích xuất. | `.venv/bin/python`, `.env.local`, module `app.main`, thư mục dự án và PATH tìm OCR | Tiến trình MCP local, mặc định ở cổng 8767, với breakpoint trong source |
+| [`.vscode/launch.json`](../.vscode/launch.json), profile **Gọi MCP trực tiếp** | Dùng lời gọi HTTP của fixture để thử breakpoint ở `call()` dù model chưa phát sinh `tools/call`. | Module `pytest` và ca `test_chart_number_and_pdf_from_chat_branch` | Request MCP với PDF giả lập và nhánh chat có tệp |
+| [`.env.local.example`](../.env.local.example) và [`.env.example`](../.env.example) | Tách cổng, host, cache và ngôn ngữ OCR của Python local khỏi Compose. Cờ ghi số liệu mặc định tắt để dữ liệu trong PDF nằm ngoài log. | Ví dụ `PORT=8767`, `OCR_LANGUAGE=vie+eng`, `CHART_LOG_VALUES=false` | Địa chỉ MCP, phiên OCR và chính sách log của từng tiến trình |
+| [`docker-compose.yml`](../docker-compose.yml) | Chuyển cờ ghi giá trị vào container vì Python chỉ đọc biến đã xuất ra môi trường. | `CHART_LOG_VALUES` trong env của Compose. Mặc định `false` | Log INFO gồm thông tin xử lý. Khi bật cờ, log có thêm caption, nhãn và giá trị |
+| [`scripts/local.sh`](../scripts/local.sh) và [`scripts/ocr/tesseract`](../scripts/ocr/tesseract) | Dùng chung lockfile cho build, run và debug. Thêm đường tìm Tesseract từ container khi máy chưa có binary native. | `./scripts/local.sh debug`, env local và PNG đưa vào OCR qua stdin | Server MCP DEBUG. OCR trả chữ hoặc TSV qua stdout |
+| [`pyproject.toml`](../pyproject.toml), `uv.lock` và [`.gitignore`](../.gitignore) | ReportLab phục vụ fixture vector. Bộ đóng gói chỉ tìm `app` để thư mục dữ liệu local không bị nhận thành package. Git giữ các mẫu env và bỏ qua sản phẩm build. | Ràng buộc package, lockfile và checkout đã có cache | Môi trường có phiên bản cố định, wheel/sdist trong `dist/` và cache riêng |
+
+Thông tin về ReportLab và phụ thuộc được ghi ở [phần dependency của PR biểu đồ tròn](validation.md#ghi-chú-về-dependency-của-pr). JSON của VS Code và lockfile giữ nguyên định dạng dành cho công cụ.

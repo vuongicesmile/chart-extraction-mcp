@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     max_pdf_bytes: int = Field(25_000_000, ge=1024, le=100_000_000)
     max_pages_per_scan: int = Field(10, ge=1, le=30)
     cache_ttl_hours: int = Field(168, ge=1, le=720)
+    # Cần tắt cache khi debug để xem bước trích xuất. Env false → giữ tất cả lượt đọc độc lập.
     chart_cache_enabled: bool = True
     allowed_hosts: str = "localhost,127.0.0.1,chart-mcp"
     vision_base_url: AnyHttpUrl | None = None
@@ -20,5 +21,7 @@ class Settings(BaseSettings):
     vision_model: str = ""
     vision_max_tokens: int = Field(1000, ge=100, le=8192)
     ocr_language: str = Field("eng", pattern=r"^[a-zA-Z_]+(?:\+[a-zA-Z_]+)*$")
+    # Giới hạn mức log hợp lệ để startup báo lỗi sớm khi nhập sai. DEBUG mở log hình học/OCR.
     chart_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # Mặc định tắt vì caption và giá trị có thể là dữ liệu nhạy cảm. true → cho phép ghi nội dung.
     chart_log_values: bool = False

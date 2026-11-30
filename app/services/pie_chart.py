@@ -30,6 +30,8 @@ class Sector:
     rgb: tuple[int, int, int]
 
 
+# Thay đổi — Nhận diện từng lát từ vector vì phần chữ trong PDF có thể thiếu toàn bộ số.
+# Đầu vào — Một nét vẽ có fill và items. Đầu ra — Sector có tâm, góc và RGB, hoặc None.
 def read_sector(drawing: dict) -> Sector | None:
     # drawing lấy từ page.get_drawings(), fill là RGB chuẩn hóa về khoảng 0–1.
     items = drawing["items"]
@@ -78,6 +80,8 @@ def read_sector(drawing: dict) -> Sector | None:
     return Sector(center.x, center.y, radius, angle % 360, sweep, rgb)
 
 
+# Thay đổi — Xác minh các lát tạo thành cả vòng trước khi dùng 360° làm mẫu số.
+# Đầu vào — Nét vector của trang. Đầu ra — Từng cặp hộp hình tròn và tuple lát hợp lệ.
 def find_pies(drawings: list[dict]) -> list[tuple[Box, tuple[Sector, ...]]]:
     # Làm tròn tâm và bán kính để các lát chung vòng vẫn ghép được khi tọa độ có sai số nhỏ.
     groups = defaultdict(list)
@@ -109,6 +113,8 @@ def find_pies(drawings: list[dict]) -> list[tuple[Box, tuple[Sector, ...]]]:
     return charts
 
 
+# Thay đổi — Chuẩn hóa góc và màu thành số liệu có nguồn ước lượng cho model.
+# Đầu vào — Các lát đã ghép kín. Đầu ra — ChartData, ví dụ blue ≈60% khi sweep=216°.
 def read_pie(sectors: tuple[Sector, ...]) -> ChartData:
     # Đổi RGB sang mã hex và tìm tên màu gần nhất theo khoảng cách RGB.
     hex_codes = ["#" + "".join(f"{channel:02x}" for channel in w.rgb) for w in sectors]
