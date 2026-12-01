@@ -1,0 +1,32 @@
+# Stack thử độc lập: volume riêng, cổng loopback ngẫu nhiên, cùng mạng nội bộ.
+services:
+  chart:
+    build: ..
+    environment:
+      CHART_ENRICHMENT_ENABLED: "true"
+      CHART_MAX_CHARTS: ${CHART_MAX_CHARTS:-100}
+      CHART_INGESTION_KEY: ${CHART_INGESTION_KEY:?set a shared service key}
+  webui:
+    build: .
+    environment:
+      CHART_ENRICHMENT_ENABLED: ${CHART_ENRICHMENT_ENABLED:-true}
+      CHART_INGESTION_URL: http://chart:8765
+      CHART_INGESTION_KEY: ${CHART_INGESTION_KEY:?set a shared service key}
+      # Giữ phiên test khi tái tạo container để xác minh cờ tắt.
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set a persistent WebUI session secret}
+      ENABLE_SIGNUP: "true"
+      DEFAULT_USER_ROLE: user
+      OFFLINE_MODE: "true"
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_OPENAI_API: "false"
+      ENABLE_VERSION_UPDATE_CHECK: "false"
+      # Model đã đóng gói trong image đầy đủ, Chroma và SQLite thuộc riêng stack thử.
+      RAG_EMBEDDING_MODEL: sentence-transformers/all-MiniLM-L6-v2
+      ANONYMIZED_TELEMETRY: "false"
+      OMP_NUM_THREADS: "2"
+    ports:
+      - "127.0.0.1::8080"
+    volumes:
+      - webui-data:/app/backend/data
+volumes:
+  webui-data:

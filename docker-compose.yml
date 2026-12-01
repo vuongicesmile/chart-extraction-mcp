@@ -7,6 +7,14 @@ services:
       OCR_LANGUAGE: ${OCR_LANGUAGE:-eng}
       # Đưa cờ từ .env vào container vì Python đọc cờ này từ môi trường lúc khởi động.
       CHART_LOG_VALUES: ${CHART_LOG_VALUES:-false}
+      # Hai backend dùng cùng khóa nội bộ; Vision khi ingest cần bật riêng.
+      CHART_ENRICHMENT_ENABLED: ${CHART_ENRICHMENT_ENABLED:-false}
+      CHART_INGESTION_KEY: ${CHART_INGESTION_KEY:-}
+      CHART_VISION_FALLBACK_ENABLED: ${CHART_VISION_FALLBACK_ENABLED:-false}
+      CHART_MAX_PAGES: ${CHART_MAX_PAGES:-100}
+      CHART_MAX_CHARTS: ${CHART_MAX_CHARTS:-100}
+      CHART_CONCURRENCY: ${CHART_CONCURRENCY:-2}
+      MAX_PDF_BYTES: ${MAX_PDF_BYTES:-25000000}
       VISION_BASE_URL: ${VISION_BASE_URL:-}
       VISION_API_KEY: ${VISION_API_KEY:-}
       VISION_MODEL: ${VISION_MODEL:-}

@@ -1,0 +1,2 @@
+# Dòng context trống của unified diff có một dấu cách bắt buộc để đối chiếu đúng source WebUI.
+integration/*.patch whitespace=-blank-at-eol,-blank-at-eof

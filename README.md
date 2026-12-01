@@ -1,6 +1,12 @@
 # Chart Extraction MCP
 
-MCP server độc lập cho Open WebUI. Server tìm và đọc biểu đồ cột hoặc biểu đồ tròn trong PDF khi được gọi, rồi trả số liệu, ngữ cảnh và nguồn theo trang. Open WebUI tiếp tục dùng Knowledge RAG cho phần văn bản.
+MCP server độc lập cho Open WebUI. Server tìm và đọc biểu đồ cột hoặc biểu đồ tròn trong PDF khi được gọi, rồi trả số liệu, ngữ cảnh và nguồn theo trang. Open WebUI có thể dùng cùng bộ đọc để lập chỉ mục biểu đồ khi upload PDF.
+
+## Đọc biểu đồ ngay khi upload PDF
+
+Nhánh này tích hợp enrichment vào backend Open WebUI v0.13.4. Khi bật, loader giữ văn bản gốc và adapter chèn bảng biểu đồ vào đúng trang trước khi chia chunk. Open WebUI dùng embedding hiện có để index, áp quyền của file cho cả bảng và manifest. Truy vấn RAG có thể lấy số liệu trực tiếp từ index. Để tóm tắt tất cả hình của một file, đọc `GET /api/v1/files/{id}/charts`.
+
+Cờ `CHART_ENRICHMENT_ENABLED` mặc định tắt. Stack thử trong `integration/compose.yml` bật sẵn adapter cho bản Open WebUI đầy đủ. [Cấu hình, sơ đồ kiến trúc, hợp đồng HTTP, ví dụ chunk và giới hạn](docs/chart-aware-ingestion.md)
 
 ## Chạy với Docker
 
