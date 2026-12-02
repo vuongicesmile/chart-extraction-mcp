@@ -9,19 +9,19 @@ flowchart TD
     L --> T[Văn bản theo thứ tự của loader]
     L --> H[Adapter gửi byte PDF một lần qua HTTP nội bộ]
     H --> D[PyMuPDF mở một PDF và quét từng trang]
-    D --> E[Bộ đọc dùng chung với MCP và SQLite cache]
-    E --> V[Vector rồi OCR hoặc Vision tùy chọn trên ảnh crop]
+    D --> E[Bộ đọc chart và bảng vector PyMuPDF]
+    E --> V[Vector chart trước, OCR/Vision tùy chọn trên crop]
     V --> B[Chart JSON, bbox, Markdown và các nhóm hàng]
-    B --> M[Ghép biểu đồ vào chữ gốc trên cùng trang]
+    B --> M[Ghép chart và bảng vào chữ gốc cùng trang]
     T --> M
     M --> F[SQL file.data.content và manifest có ACL]
-    M --> C[Splitter cũ cho chữ, chunk theo hàng cho chart]
+    M --> C[Splitter cũ cho chữ, chunk chart/bảng có lặp header]
     C --> I[Embedding hiện có của Open WebUI và vector DB]
     I --> Q[Truy vấn ngữ nghĩa]
     F --> S[Đọc toàn văn hoặc tất cả chart theo file_id]
 ```
 
-Adapter nhắm **Open WebUI v0.13.4 bản đầy đủ**. [Source adapter và thay đổi ở hai router](https://github.com/vuongicesmile/open-webui/commit/ca25076) Trong repo Open WebUI, `backend/open_webui/routers/retrieval.py` gọi `chart_ingestion.enrich()` trong `index_file()` sau `loader.aload()`. Khi ghi vector, `_chunk_docs()` giữ các phần chart đã chia và gọi splitter cấu hình sẵn cho phần chữ. `save_docs_to_vector_db()` vẫn dùng model embedding và client vector sẵn có. PR #1 của Chart MCP là nền tảng đọc pie vector. Nhánh ingestion được tách từ nhánh có thêm đọc cột ghép và OCR. [PR #1](https://github.com/vuongicesmile/chart-extraction-mcp/pull/1)
+Adapter nhắm **Open WebUI v0.13.4 bản đầy đủ**. [Bản adapter ban đầu](https://github.com/vuongicesmile/open-webui/commit/daa6634). Bài test live sau thay đổi bảng chạy trên image được build trực tiếp từ patch cập nhật pin v0.13.4. Trong repo Open WebUI, `backend/open_webui/routers/retrieval.py` gọi `chart_ingestion.enrich()` trong `index_file()` sau `loader.aload()`. Khi ghi vector, `_chunk_docs()` giữ các phần chart đã chia và gọi splitter cấu hình sẵn cho phần chữ. `save_docs_to_vector_db()` vẫn dùng model embedding và client vector sẵn có. PR #1 của Chart MCP là nền tảng đọc pie vector. Nhánh ingestion được tách từ nhánh có thêm đọc cột ghép và OCR. [PR #1](https://github.com/vuongicesmile/chart-extraction-mcp/pull/1)
 
 ## Chạy
 
@@ -62,10 +62,12 @@ Các biến của Compose chính cho service chart được liệt kê trong [.e
 ## Ghép trang và chia chunk
 
 1. PyMuPDF lấy text block đầy đủ, tọa độ, các dòng dùng cho nhận diện, drawing và ảnh nhúng. Detector trả ID, bbox và ngữ cảnh. Caption đánh số mà detector chưa nhận ra vùng vẽ tạo một placeholder `unsupported` với bbox của caption. Một chart hỏng vẫn có nguồn và cảnh báo.
-2. Bộ đọc dùng chung tra cache theo hash byte PDF, vùng, phiên bản và cấu hình OCR/Vision. Trên cache miss, bộ đọc ưu tiên hình học. Service dựng bảng từ dữ liệu đã xác thực, ghi riêng evidence từng hàng, giữ `unknown` khi thiếu số và `≈` cho ước lượng.
-3. Trên từng trang, service ghép chart cạnh caption tương ứng. Với trang một cột, dùng Y rồi X. Khi có các khối chữ song song, dùng thứ tự block PDF để chọn các dòng làm mốc. Bước dedupe dùng `chart_id`. Chữ nằm trong vùng chart luôn được giữ.
-4. Adapter dùng chính chuỗi của loader để chèn tại caption hoặc các dòng mốc duy nhất, có thể khớp khoảng trắng khác nhau. Nhờ vậy thứ tự chữ hai cột, OCR bổ sung, nhãn và chú thích gốc được bảo toàn. Nếu thiếu mốc, adapter chèn ở cuối **trang đó** và ghi `ordering_warning`. Với loader tùy biến thiếu ranh giới trang, adapter lưu các chart trong manifest, index chữ gốc và báo thiếu chart trong index.
-5. SQL giữ một bảng cho mỗi hình, kể cả khi cần nhiều chunk để embedding. Mỗi chart chunk lặp tiêu đề, nguồn, đơn vị, trạng thái và cảnh báo, rồi chứa một hoặc nhiều hàng trọn vẹn. Nếu riêng tiêu đề cộng một hàng đã quá dài, metadata có `chunk_size_warning`. Metadata có cả `file_id`, `chart_id`, `page_number` bắt đầu từ 1, `page` bắt đầu từ 0 theo loader WebUI, `chart_part`, `chart_parts`, phiên bản và bbox mã hóa JSON.
+2. Bộ đọc nhận bảng có đường kẻ bằng `Page.find_tables(strategy="lines_strict", paths=drawings)` ngay trên PDF đã mở. Hàng đầu chỉ dùng làm header khi có chữ thay vì chỉ là số. Nếu thiếu header, xử lý giữ nguyên text loader và ghi cảnh báo. Header tách ở trang khác chỉ được nối khi trang tiếp theo ghi “continued/tiếp theo” và đường biên cột trùng. Trang tiếp theo giữ metadata `page_number` riêng và `header_page` chỉ ra nguồn tên cột.
+3. Bộ đọc chart dùng chung tra cache theo hash byte PDF, vùng, phiên bản và cấu hình OCR/Vision. Trên cache miss, bộ đọc ưu tiên hình học. Service dựng bảng từ dữ liệu đã xác thực, ghi riêng evidence từng hàng, giữ `unknown` khi thiếu số và `≈` cho ước lượng.
+4. Trên từng trang, service ghép chart cạnh caption tương ứng và nối bảng vector đúng vị trí hàng chữ tương ứng. Với trang một cột, dùng Y rồi X. Khi có các khối chữ song song, dùng thứ tự block PDF để chọn các dòng làm mốc. Bước dedupe dùng `chart_id`. Chữ nằm trong vùng chart luôn được giữ.
+5. Adapter dùng chính chuỗi của loader để chèn tại caption hoặc các dòng mốc duy nhất, có thể khớp khoảng trắng khác nhau. Nhờ vậy thứ tự chữ hai cột, OCR bổ sung, nhãn và chú thích gốc được bảo toàn. Nếu thiếu mốc, adapter chèn ở cuối **trang đó** và ghi `ordering_warning`. Với loader tùy biến thiếu ranh giới trang, adapter lưu các chart trong manifest, index chữ gốc và báo thiếu chart trong index.
+6. SQL giữ một bảng đầy đủ cho mỗi chart hoặc bảng. Mỗi đoạn bảng lặp lại toàn bộ tên cột và dòng phân cách, kèm hàng dữ liệu trọn vẹn. Header luôn nằm trong nội dung được embedding cùng từng hàng, nên truy vấn top‑1 không phụ thuộc chunk trước. Các bảng Markdown có header/dòng gạch ngang cũng được nhận diện trước splitter. Markdown và bảng vector dùng metadata `content_type=table`, `table_id`, `table_headers`, `table_part`, `table_parts`. Với PDF chia trang, header lặp lại trong chunk dữ liệu và manifest ghi riêng trang của header.
+7. SQL giữ một bảng đầy đủ cho mỗi chart, kể cả khi cần nhiều chunk để embedding. Mỗi chart chunk lặp tiêu đề, nguồn, đơn vị, trạng thái và cảnh báo, rồi chứa một hoặc nhiều hàng trọn vẹn. Nếu riêng tiêu đề cộng một hàng đã quá dài, metadata có `chunk_size_warning`. Metadata có cả `file_id`, `chart_id`, `page_number` bắt đầu từ 1, `page` bắt đầu từ 0 theo loader WebUI, `chart_part`, `chart_parts`, phiên bản và bbox mã hóa JSON.
 6. Khi lập lại index, fingerprint gồm phiên bản và layout có ranh giới hàng. Mỗi file sử dụng ID chunk xác định. Backend ghi bản mới, rồi xóa ID cũ của chính file trong collection. Cả hai đường thêm vào Knowledge dùng manifest đã lưu trong SQL. Xóa file dọn collection riêng, dữ liệu Knowledge liên quan và hàng SQL chứa manifest. Cache số liệu theo hash có TTL như ở MCP.
 
 ## Ví dụ trước và sau
@@ -121,11 +123,11 @@ uv run pytest -q
 uv run pytest -qs tests/live_openwebui.py
 ```
 
-Bộ mặc định dùng pytest, PyMuPDF, ReportLab và Tesseract. Trên Mac đã có container OCR của repo, thêm `scripts/ocr` vào `PATH` để dùng wrapper Tesseract. Bài live tạo stack có tên ngẫu nhiên, dùng model embedding đi kèm image, kiểm tra hai tài khoản người dùng và dọn riêng volume của stack. Không cần khóa LLM bên ngoài.
+Bộ mặc định gồm **34 test đạt**, bao gồm phát hiện bảng kẻ khung, giữ số/ô rỗng, bỏ qua trang header không rõ, nhận Markdown ngoài fenced code block, xử lý ô có dấu pipe, chia hàng với header, nối bảng qua trang có marker và đường cột khớp. Bộ dùng pytest, PyMuPDF, ReportLab và Tesseract. Trên Mac đã có container OCR của repo, thêm `scripts/ocr` vào `PATH` để dùng wrapper Tesseract. Bài live tạo stack có tên ngẫu nhiên, dùng model embedding đi kèm image, kiểm tra hai tài khoản người dùng và dọn riêng volume của stack. Không cần khóa LLM bên ngoài.
 
 Coverage đo các **ứng viên detector quan sát được**. `processed_pages`, `total_pages`, `total_detected_charts`, `complete` và `warnings` cho biết phạm vi quét, hình thiếu dữ liệu và các giới hạn. Khi hết số trang, tổng chart phát hiện chỉ áp dụng cho phần đã quét. Dữ liệu đọc theo hình học có thể sai số ngay cả khi trạng thái là `ok`. Biểu đồ không caption và không có dấu hiệu detector hỗ trợ có thể bị bỏ sót.
 
-Open WebUI bản đầy đủ dùng PDFLoader có trang hoặc mode single với dấu phân trang. Bản slim cần một loader đọc được PDF trước khi chạy adapter. Trên triển khai nhiều WebUI worker, các lần cập nhật khác nội dung cho **cùng** một file cần được điều phối giữa worker; khóa hiện có phạm vi process. E2E dùng một worker, Chroma và embedding thật. Với hệ thống dùng pgvector hoặc loader riêng, nên chạy lại cùng bộ ca trên backend đích. Chất lượng retrieval trên PDF thực tế và tóm tắt nhiều tài liệu cần đánh giá bằng bộ tài liệu đại diện. Manifest cung cấp đầu vào cho tóm tắt toàn file; lựa chọn hoặc xây dựng UI gọi luồng đó là bước tiếp theo.
+Open WebUI bản đầy đủ dùng PDFLoader có trang hoặc mode single với dấu phân trang. Bản slim cần một loader đọc được PDF trước khi chạy adapter. Trên triển khai nhiều WebUI worker, các lần cập nhật khác nội dung cho **cùng** một file cần được điều phối giữa worker; khóa hiện có phạm vi process. E2E dùng một worker, Chroma và embedding thật. Với hệ thống dùng pgvector hoặc loader riêng, nên chạy lại cùng bộ ca trên backend đích. Bài live sau bổ sung bảng hoàn tất trong **90,65 giây**. Chất lượng retrieval trên PDF thực tế và tóm tắt nhiều tài liệu cần đánh giá bằng bộ tài liệu đại diện. Manifest cung cấp đầu vào cho tóm tắt toàn file; lựa chọn hoặc xây dựng UI gọi luồng đó là bước tiếp theo.
 
 ## Các file triển khai
 
@@ -145,8 +147,8 @@ Open WebUI bản đầy đủ dùng PDFLoader có trang hoặc mode single với
 
 ## Kết quả đo
 
-Bộ mặc định có **30 test đạt**, bao gồm các test MCP trước đó và các ca dữ liệu ước lượng, thiếu nhãn, nhiều chart cùng trang, caption không nhận diện được, một hình lỗi, giới hạn coverage, OCR và Vision mock. Ruff lint và kiểm tra format đạt.
+Bộ mặc định có **34 test đạt**, bao gồm các test MCP trước đó và các ca dữ liệu ước lượng, thiếu nhãn, nhiều chart cùng trang, caption không nhận diện được, một hình lỗi, giới hạn coverage, OCR và Vision mock. Ruff lint và kiểm tra format đạt.
 
-Bài live hoàn tất trong **62,10 giây**, gồm khởi động và dọn stack thử. Phần enrichment hai trang đo được **29,61 ms** ở lượt đầu và **6,16 ms** ở lượt có hai cache hit. Bài live dùng Open WebUI v0.13.4, SQLite, Chroma và `sentence-transformers/all-MiniLM-L6-v2`. PDF đầu vào có hai trang và hai biểu đồ vector. Với ngân sách chunk mặc định, index có **5 chunk, trong đó có 2 chart**. Tắt container chart rồi truy vấn thì top‑1 cho câu hỏi lát tròn vẫn chứa **blue ≈60%**; truy vấn doanh thu tìm được **Q3 = 75 USD** trong top‑3. Hai đường thêm file vào Knowledge giữ chart chunk. Lập index lại cùng cấu hình giữ nguyên tập ID. Giảm giới hạn xuống một chart loại số liệu cũ khỏi index và vẫn giữ chữ ở trang hai. Với ngân sách 240 ký tự, ba hàng doanh thu thành ba chart chunk, mỗi phần có nguồn và đơn vị; SQL giữ một bảng duy nhất. Kiểm tra xóa đếm trực tiếp trong Chroma SQLite và thấy 0 hàng mang file ID đó. Bài thử cũng kiểm tra tài khoản khác bị từ chối, lỗi service vẫn ingest text, và upload khi tắt tính năng đi qua luồng cũ.
+Bài live đầu hoàn tất trong **62,10 giây**, gồm khởi động và dọn stack thử. Phần enrichment hai trang đo được **29,61 ms** ở lượt đầu và **6,16 ms** ở lượt có hai cache hit. Bài live dùng Open WebUI v0.13.4, SQLite, Chroma và `sentence-transformers/all-MiniLM-L6-v2`. PDF đầu vào có hai trang và hai biểu đồ vector. E2E tạo riêng một bảng ReportLab 20 hàng và một bảng Markdown 20 hàng, đặt ngân sách chunk mặc định để hàng cuối `Aurora telescope | 417 | 26.75` rơi khỏi chunk đầu. Với ngân sách chunk mặc định, index ban đầu có **5 chunk, trong đó có 2 chart**. Tắt container chart rồi truy vấn thì top‑1 cho câu hỏi lát tròn vẫn chứa **blue ≈60%**; truy vấn doanh thu tìm được **Q3 = 75 USD** trong top‑3. Hai đường thêm file vào Knowledge giữ chart chunk. Lập index lại cùng cấu hình giữ nguyên tập ID. Giảm giới hạn xuống một chart loại số liệu cũ khỏi index và vẫn giữ chữ ở trang hai. Với ngân sách 240 ký tự, ba hàng doanh thu thành ba chart chunk, mỗi phần có nguồn và đơn vị; SQL giữ một bảng duy nhất. Kiểm tra xóa đếm trực tiếp trong Chroma SQLite và thấy 0 hàng mang file ID đó. Bài thử cũng kiểm tra tài khoản khác bị từ chối, lỗi service vẫn ingest text, và upload khi tắt tính năng đi qua luồng cũ. Với bảng PDF ReportLab và bảng Markdown riêng, mỗi bảng tạo 4 chunk. Query top‑1 trả hàng Aurora telescope | 417 | 26.75 cùng header Product | Units in stock | Unit price (USD). Re-index giữ tập ID, thêm vào Knowledge giữ cả bốn chunk, còn toàn văn PDF chỉ có một header và một bản hàng dữ liệu. Truy vấn top‑1 cho cả PDF và Markdown trả kèm `Product`, `Units in stock` và `Unit price (USD)`. Re-index giữ ID bảng và thêm vào Knowledge giữ đủ bốn chart/table chunk, đúng header.
 
 Đo riêng `extract_all_charts` trên Mac arm64 với PDF 23.549 byte, 10 trang xen kẽ 5 chart cột / 5 chart tròn. Năm cặp chạy, mỗi cặp tạo SQLite mới cho lượt đầu, sau đó đọc lại đúng PDF. Trung vị là **42,05 ms khi cache trống**, **25,20 ms khi cả 10 chart đã cache**. Thời gian này gồm quét PDF, phát hiện, ghép trang và tạo block; embedding và HTTP được đo trong bài live riêng. Đây là fixture vector nhỏ, tốc độ xử lý PDF scan phụ thuộc OCR.

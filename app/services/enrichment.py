@@ -12,11 +12,12 @@ from app.services.context_linker import context_for
 from app.services.document_content import ENRICHMENT_VERSION, chart_block, merge_page_content
 from app.services.file_resolver import ChartError, ResolvedPDF
 from app.services.pdf_parser import open_pdf, page_at, render, text_lines
+from app.services.pdf_tables import read_tables
 
 log = logging.getLogger(__name__)
 
 
-def inspect_page(pdf, number, vision):
+def inspect_page(pdf, number, vision, table_tails):
     # Tách text gốc (đủ độ dài) khỏi dòng rút gọn dùng nhận diện. Không bỏ chữ chồng lên hình.
     page = page_at(pdf, number)
     text = [
@@ -32,16 +33,40 @@ def inspect_page(pdf, number, vision):
         if row[6] == 0 and row[4].strip()
     ]
     warnings = []
+    tables = []
+    try:
+        drawings = page.get_drawings()
+    except Exception as error:
+        return (
+            text,
+            [],
+            [],
+            [],
+            tables,
+            [f"Page {number}: graphics failed ({type(error).__name__})."],
+        )
+    try:
+        tables = read_tables(page, drawings, warnings, table_tails)
+    except Exception as error:
+        # Lỗi riêng ở detector bảng không được bỏ qua chart hoặc chữ trên cùng trang.
+        warnings.append(f"Page {number}: table detection failed ({type(error).__name__}).")
     try:
         lines = text_lines(page)
-        drawings, images = page.get_drawings(), page.get_image_info()
+        images = page.get_image_info()
         charts = detect(page, lines, vision, drawings=drawings, images=images)
         # Bộ phát hiện có giới hạn ảnh/nét vẽ, nên trang quá phức tạp phải báo coverage chưa đủ.
         if len(images) > 24 or len(drawings) > 4000:
             warnings.append(f"Page {number}: detector graphics limit reached.")
     except Exception as error:
         # Lỗi hình học không xóa chữ đã đọc trên cùng trang.
-        return text, [], [], [], [f"Page {number}: detection failed ({type(error).__name__})."]
+        return (
+            text,
+            [],
+            [],
+            [],
+            tables,
+            [*warnings, f"Page {number}: detection failed ({type(error).__name__})."],
+        )
     # Caption đánh số chưa khớp hình học vẫn giữ nguồn rõ ràng, ví dụ biểu đồ đường.
     # Bbox lúc này là bbox caption, không đoán vùng vẽ hoặc tên loại biểu đồ.
     unmatched = []
@@ -59,7 +84,7 @@ def inspect_page(pdf, number, vision):
             )
             context = context_for(line.box, lines).model_copy(update={"caption": line.text})
             unmatched.append(DetectedChart(ref, line.box, (), context, ()))
-    return text, lines, charts, unmatched, warnings
+    return text, lines, charts, unmatched, tables, warnings
 
 
 def crop_on_page(pdf, number, box):
@@ -105,14 +130,17 @@ class DocumentEnricher:
                 result.incomplete(
                     f"Only pages {start_page}–{last} of {total} requested or allowed."
                 )
+            # Không dùng lại header giữa hai file hoặc giữa hai lượt scan riêng.
+            table_tails = []
             for number in range(start_page, last + 1):
                 try:
-                    text, lines, charts, unmatched, warnings = await asyncio.to_thread(
-                        pdf_call, inspect_page, pdf, number, vision
+                    text, lines, charts, unmatched, tables, warnings = await asyncio.to_thread(
+                        pdf_call, inspect_page, pdf, number, vision, table_tails
                     )
                 except Exception as error:
                     result.incomplete(f"Page {number}: scan failed ({type(error).__name__}).")
                     continue
+                result.tables.extend(tables)
                 result.processed_pages += 1
                 for warning in warnings:
                     result.incomplete(warning)

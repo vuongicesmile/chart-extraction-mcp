@@ -17,6 +17,17 @@ class DocumentBlock(BaseModel):
     chunks: list[str] = Field(default_factory=list)
 
 
+class PDFTable(BaseModel):
+    # Ma trận chữ theo ô, kể cả số có số 0 đầu hoặc đơn vị. Index được quyền lặp header,
+    # còn bản toàn văn của WebUI chỉ cần một bản cho cả bảng.
+    table_id: str
+    page: int
+    bbox: Box
+    header_page: int
+    headers: list[str]
+    rows: list[list[str]]
+
+
 # Báo riêng phần quét và phần đọc được để giới hạn hoặc lỗi không biến thành kết quả đầy đủ.
 class EnrichedDocument(BaseModel):
     file_id: UUID
@@ -26,6 +37,7 @@ class EnrichedDocument(BaseModel):
     total_detected_charts: int = 0
     complete: bool = True
     warnings: list[str] = Field(default_factory=list)
+    tables: list[PDFTable] = Field(default_factory=list)
     charts: list[Extraction] = Field(default_factory=list)
     blocks: list[DocumentBlock] = Field(default_factory=list)
     cache_hits: int = 0

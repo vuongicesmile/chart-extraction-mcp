@@ -14,6 +14,7 @@ import pytest
 # Dùng lại fixture ReportLab và fixture cột; không cần model Vision hay token nhà cung cấp.
 from conftest import bar_pdf
 from test_pie_chart import pie_pdf
+from test_tables import inventory_pdf
 
 
 def test_upload_index_retrieve_reindex_and_delete():
@@ -76,11 +77,11 @@ def test_upload_index_retrieve_reindex_and_delete():
                 pdf.insert_pdf(part)
         payload = pdf.tobytes()
 
-    def upload(client, owner):
+    def upload(client, owner, filename="report.pdf", body=payload, mime="application/pdf"):
         response = client.post(
             "/api/v1/files/?process_in_background=false",
             headers=owner,
-            files={"file": ("report.pdf", payload, "application/pdf")},
+            files={"file": (filename, body, mime)},
         )
         response.raise_for_status()
         return response.json()["id"]
@@ -249,6 +250,79 @@ def test_upload_index_retrieve_reindex_and_delete():
             assert sorted(
                 m["chart_part"] for m in kb_hits["metadatas"][0] if m.get("content_type") == "chart"
             ) == [0, 1, 2]
+            # Cùng truy vấn cho bảng thật trong PDF và bảng Markdown độc lập. Ở top-1 phải
+            # thấy tên cột cùng hàng cuối, kể cả khi những hàng đầu nằm ở chunk khác.
+            header = "| Product | Units in stock | Unit price (USD) |"
+            target = "| Aurora telescope | 417 | 26.75 |"
+            md = "\n".join(
+                [
+                    header,
+                    "|---|---|---|",
+                    *(f"| Standard item {n} | 20 | 1.50 |" for n in range(18)),
+                    target,
+                ]
+            )
+            for name, body, mime in (
+                ("inventory.pdf", inventory_pdf(), "application/pdf"),
+                ("inventory.md", md.encode(), "text/markdown"),
+            ):
+                tid = upload(client, owner, name, body, mime)
+                tq = {
+                    "collection_name": "file-" + tid,
+                    "query": "Aurora telescope units in stock and unit price",
+                    "hybrid": False,
+                    "k": 1,
+                }
+                best = search(tq)
+                assert target in best["documents"][0][0] and header in best["documents"][0][0], best
+                all_hits = search({**tq, "k": 100})
+                table_hits = [
+                    v
+                    for m, v in zip(all_hits["metadatas"][0], all_hits["documents"][0], strict=True)
+                    if m.get("content_type") == "table"
+                ]
+                assert len(table_hits) > 1 and all(header in v for v in table_hits)
+                assert sum("Aurora telescope" in v for v in all_hits["documents"][0]) == 1
+                assert (
+                    client.post("/api/v1/retrieval/query/doc", headers=other, json=tq).status_code
+                    == 403
+                )
+                print(
+                    f"{name}: {len(table_hits)} table chunks; top-1 contains headers and 417 / 26.75."
+                )
+                if name.endswith(".pdf"):
+                    full_table = client.get(
+                        f"/api/v1/files/{tid}/data/content", headers=owner
+                    ).json()["content"]
+                    assert full_table.count(header) == 1 and full_table.count(target) == 1
+                    assert (
+                        full_table.index("Warehouse inventory")
+                        < full_table.index(target)
+                        < full_table.index("Closing note")
+                    )
+                # Cả native PDF lẫn Markdown phải khôi phục được nguyên header khi re-index/đưa vào Knowledge.
+                client.post(
+                    "/api/v1/retrieval/process/file", headers=owner, json={"file_id": tid}
+                ).raise_for_status()
+                assert set(search({**tq, "k": 100})["ids"][0]) == set(all_hits["ids"][0])
+                client.post(
+                    "/api/v1/retrieval/process/file",
+                    headers=admin,
+                    json={"file_id": tid, "collection_name": kb_id},
+                ).raise_for_status()
+                kb_table = client.post(
+                    "/api/v1/retrieval/query/doc",
+                    headers=admin,
+                    json={**tq, "collection_name": kb_id, "k": 100},
+                ).json()
+                copied = [
+                    doc
+                    for meta, doc in zip(
+                        kb_table["metadatas"][0], kb_table["documents"][0], strict=True
+                    )
+                    if meta["file_id"] == tid and meta.get("content_type") == "table"
+                ]
+                assert sorted(copied) == sorted(table_hits)
             assert client.delete(file_url, headers=owner).is_success
             assert client.get(file_url + "/charts", headers=owner).status_code == 404
             # Kiểm tra cả storage thật sau xóa, ACL API có thể che mất collection mồ côi.

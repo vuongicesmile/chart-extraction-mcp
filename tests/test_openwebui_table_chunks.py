@@ -1,0 +1,65 @@
+import importlib.util
+from pathlib import Path
+
+
+def table_tools(tmp_path):
+    # Nạp đúng adapter nằm trong patch pin Open WebUI, không cần checkout hoặc cài WebUI.
+    patch = Path(__file__).resolve().parents[1] / "integration" / "openwebui-v0.13.4.patch"
+    lines = patch.read_text().splitlines(keepends=True)
+    start = next(
+        i
+        for i, line in enumerate(lines)
+        if line.rstrip() == "+++ b/backend/open_webui/retrieval/table_chunks.py"
+    )
+    code = []
+    for line in lines[start + 1 :]:
+        if line.startswith("diff --git "):
+            break
+        if line.startswith("+") and not line.startswith("+++"):
+            code.append(line[1:])
+    source = tmp_path / "table_chunks.py"
+    source.write_text("".join(code))
+    spec = importlib.util.spec_from_file_location("openwebui_table_chunks", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_markdown_tables_keep_context_in_every_chunk_and_skip_code(tmp_path):
+    module = table_tools(tmp_path)
+    header = "| Product | Units in stock | Unit price (USD) |"
+    target = "| Aurora telescope | 417 | 26.75 |"
+    rows = [f"| Standard {i} | 20 | 1.50 |" for i in range(18)] + [target]
+    table = "\n".join([header, "|---|---|---|", *rows])
+    source = "```md\n" + table + "\n```\n" + table
+    tables = list(module.markdown_tables(source, 240))
+    assert len(tables) == 1
+    _, _, chunks, meta = tables[0]
+    assert meta["content_type"] == "table" and len(chunks) > 1
+    assert all(header in chunk and "|---|---|---|" in chunk for chunk in chunks)
+    assert sum(target in chunk for chunk in chunks) == 1
+
+
+def test_pdf_table_header_and_rows_share_every_indexed_chunk(tmp_path):
+    module = table_tools(tmp_path)
+    header = ["Product", "Units in stock", "Unit price (USD)"]
+    rows = [[f"Standard {i}", str(i), f"{i}.50"] for i in range(18)] + [
+        ["Aurora telescope", "417", "26.75"]
+    ]
+    table = {
+        "table_id": "p1-table-1",
+        "page": 1,
+        "bbox": [0, 1, 4, 5],
+        "headers": header,
+        "rows": rows,
+    }
+    _, _, content, chunks, metadata = module.native_table("", table, 240)
+    assert len(chunks) > 1 and header[0] in content
+    assert all("| Product | Units in stock | Unit price (USD) |" in chunk for chunk in chunks)
+    assert sum("Aurora telescope" in chunk for chunk in chunks) == 1
+    assert metadata["header_page"] == 1
+    _, _, _, continued, meta = module.native_table(
+        "Aurora telescope 417 26.75", {**table, "page": 2, "header_page": 1}, 240
+    )
+    assert all("| Product | Units in stock | Unit price (USD) |" in chunk for chunk in continued)
+    assert meta["page_number"] == 2 and meta["header_page"] == 1
