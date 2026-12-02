@@ -1,9 +1,9 @@
 diff --git a/backend/open_webui/retrieval/chart_ingestion.py b/backend/open_webui/retrieval/chart_ingestion.py
 new file mode 100644
-index 0000000..0484493
+index 0000000..231b012
 --- /dev/null
 +++ b/backend/open_webui/retrieval/chart_ingestion.py
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,430 @@
 +import asyncio
 +import json
 +import logging
@@ -29,7 +29,9 @@ index 0000000..0484493
 +_upload_slots = asyncio.Semaphore(2)
 +
 +
++# Đầu vào: UUID file đã xác thực ở caller. Đầu ra: khóa dùng chung cho index/delete trong process.
 +def file_lock(file_id):
++    # Các request cùng UUID dùng cùng khóa; weak reference cho phép thu hồi khi không còn dùng.
 +    return _file_locks.setdefault(file_id, asyncio.Lock())
 +
 +
@@ -42,12 +44,18 @@ index 0000000..0484493
 +    chunks: list[str]
 +
 +
++# Đầu vào: Document/StructuredBlock theo thứ tự. Đầu ra: Document/StructuredChunk cho RAG.
++# Ví dụ một bảng 20 hàng tạo nhiều chunk, mỗi chunk đã chứa header và context.
 +def for_index(pieces):
++    # Tích lũy đầu vào embedding theo đúng thứ tự các block của tài liệu.
 +    docs = []
++    # Duyệt thứ tự đã merge, không đưa toàn bộ bảng/chart xuống cuối file.
 +    for piece in pieces:
++        # Chỉ block do adapter tạo mới được quyền bỏ qua generic splitter.
 +        if isinstance(piece, StructuredBlock):
 +            # Tách metadata bảng và chart để truy vấn/Knowledge phân biệt nguồn của hàng.
 +            kind = piece.metadata['content_type']
++            # Gắn số phần 0-based để truy vết các nhóm hàng thuộc cùng bảng/chart.
 +            for part, content in enumerate(piece.chunks):
 +                docs.append(
 +                    StructuredChunk(
@@ -56,31 +64,46 @@ index 0000000..0484493
 +                    )
 +                )
 +        else:
++            # Giữ Document chữ thường để tiếp tục dùng cấu hình splitter hiện có.
 +            docs.append(piece)
++    # Trả danh sách tương thích pipeline embedding hiện tại.
 +    return docs
 +
 +
++# Đầu vào: documents loader và ngân sách ký tự. Đầu ra: iterator chữ thường + bảng nguyên khối.
 +def markdown_blocks(docs, budget):
 +    # Chạy trên text của từng document trước splitter; chart và bảng PDF native đã đóng gói.
 +    for doc in docs:
++        # Bỏ qua block đã xử lý hoặc chắc chắn không có bảng Markdown để tránh tạo chunk trùng.
 +        if isinstance(doc, (StructuredChunk, StructuredBlock)) or '|' not in doc.page_content:
++            # Giữ nguyên document và metadata khi không cần xử lý bảng.
 +            yield doc
 +            continue
++        # Offset chữ chưa tiêu thụ trong trang/document hiện tại.
 +        start = 0
++        # Detector trả phạm vi bảng, chunk theo hàng và metadata tên cột.
 +        for left, right, parts, meta in markdown_tables(doc.page_content, budget):
++            # Phần chữ trước bảng vẫn cần được giữ để index và tóm tắt.
 +            if left > start:
 +                yield Document(page_content=doc.page_content[start:left], metadata=doc.metadata)
++            # Đánh dấu bảng tin cậy do backend tạo để downstream giữ nguyên ranh giới hàng.
 +            yield StructuredBlock(
 +                page_content=doc.page_content[left:right], chunks=parts, metadata={**doc.metadata, **meta}
 +            )
++            # Tiếp tục sau bảng vừa đóng gói, tránh index lại chính bảng dưới dạng chữ phẳng.
 +            start = right
++        # Giữ đoạn văn còn lại sau bảng cuối cùng.
 +        if start < len(doc.page_content):
 +            yield Document(page_content=doc.page_content[start:], metadata=doc.metadata) if start else doc
 +
 +
++# Đầu vào: UUID, chữ loader, toàn văn gốc và ngân sách. Đầu ra: docs, content, manifest hoặc None.
 +def enrich_markdown(file_id, docs, original_content, budget):
++    # Chuyển bảng Markdown thành block trước khi đóng gói manifest và chia text.
 +    pieces = list(markdown_blocks(docs, budget))
++    # Không có bảng thì trả dữ liệu cũ để không thay đổi hành vi ingestion.
 +    if not any(isinstance(piece, StructuredBlock) for piece in pieces):
++        # None báo caller không có manifest mới cần lưu.
 +        return docs, original_content, None
 +    content, manifest = pack(
 +        pieces,
@@ -92,50 +115,79 @@ index 0000000..0484493
 +            'charts': [],
 +        },
 +    )
++    # Bản index dùng chunks; bản content toàn văn và manifest dùng tóm tắt/re-index.
 +    return for_index(pieces), content, manifest
 +
 +
++# Đầu vào: chữ loader, chart block, hàng xóm trước/sau. Đầu ra: offset chèn và warning tùy chọn.
 +def _position(text, block, previous, following):
 +    # Dò mốc trong chính chữ của loader: caption duy nhất, sau đó các dòng lân cận theo
 +    # thứ tự block PDF. Không sắp lại cột, không xóa chữ khi bbox của chữ đè lên chart.
++    # Ưu tiên caption có bằng chứng để gắn hình với đúng phần văn bản.
 +    caption = block['metadata'].get('caption')
++    # Danh sách mốc thử theo ưu tiên, mỗi mốc kèm hướng chèn trước/sau.
 +    anchors = []
++    # Chỉ dò caption khi extractor có tìm được nội dung, không tự tạo tiêu đề.
 +    if caption:
++        # Caption thuộc block ngay trước hình thì chèn sau caption.
 +        after = any(caption in b['content'] for b in previous[:1])
++        # Thêm caption vào đầu danh sách mốc để ưu tiên hơn dòng chữ lân cận.
 +        anchors.append((caption, after))
++    # Thử mốc phía sau để chèn trước; thử mốc phía trước để chèn sau.
 +    for neighbors, after in ((following, False), (previous, True)):
++        # Giới hạn tìm trong ba block gần nhất, tránh kéo hình sang đoạn xa.
 +        for neighbor in neighbors[:3]:
++            # Tách mốc theo dòng để chịu được loader ghép/tách paragraph khác nhau.
 +            lines = neighbor['content'].strip().splitlines()
++            # Không tạo regex từ block rỗng.
 +            if lines:
++                # Chọn mép block gần chart nhất để vị trí chèn bám ngữ cảnh.
 +                anchors.append((lines[-1] if after else lines[0], after))
++    # Thử lần lượt các mốc đã ưu tiên.
 +    for anchor, after in anchors:
++        # Chuẩn hóa mốc thành từ để khoảng trắng khác nhau vẫn khớp.
 +        words = anchor.split()
++        # Mốc rỗng không đủ bằng chứng xác định vị trí.
 +        if not words:
 +            continue
++        # Escape từ gốc rồi cho phép khoảng trắng linh hoạt giữa các từ.
 +        pattern = r'\s+'.join(map(re.escape, words))
++        # Đếm mọi vị trí, không chọn bừa lần xuất hiện đầu tiên.
 +        hits = list(re.finditer(pattern, text))
++        # Chỉ tin mốc duy nhất; nhiều mốc phải thử ứng viên khác hoặc báo hạn chế.
 +        if len(hits) == 1:
 +            return (hits[0].end() if after else hits[0].start()), None
 +    return len(text), 'No unique loader text anchor; attached at end of source page.'
 +
 +
++# Đầu vào: trang loader, blocks và warnings dùng chung. Đầu ra: cặp offset/chart theo thứ tự.
 +def _chart_offsets(doc, blocks, warnings):
++    # Tập hợp chart của trang hiện tại, không trộn offset giữa các trang.
 +    charts = []
++    # Cần chỉ số để tìm hàng xóm trước và sau chart.
 +    for i, block in enumerate(blocks):
++        # Text block chỉ làm mốc, không được chèn thành chart.
 +        if block['block_type'] != 'chart':
 +            continue
 +        before = [b for b in reversed(blocks[:i]) if b['block_type'] == 'text']
 +        after = [b for b in blocks[i + 1 :] if b['block_type'] == 'text']
++        # Đối chiếu chữ thực của loader thay vì giả định bbox tương ứng offset ký tự.
 +        pos, warning = _position(doc.page_content, block, before, after)
++        # Vị trí xấp xỉ phải đi kèm cảnh báo nguồn.
 +        if warning:
 +            block['metadata']['ordering_warning'] = warning
 +        if block['metadata'].get('ordering_warning'):
 +            warnings.append(f'{block["block_id"]}: {block["metadata"]["ordering_warning"]}')
++        # Gắn offset vào chart để merge với bảng và chữ trên trang.
 +        charts.append((pos, block))
++    # Chèn từ trái sang phải trong chuỗi nguồn, không đảo thứ tự text.
 +    return sorted(charts, key=lambda entry: entry[0])
 +
 +
++# Đầu vào: một trang loader, chart/table cùng trang, report và budget.
++# Đầu ra: danh sách (start, end, StructuredBlock); chart có start=end vì không xóa chữ.
 +def _page_entries(doc, blocks, tables, report, budget):
++    # Hợp nhất các thao tác chèn chart và thay đúng đoạn bảng đã khớp.
 +    entries = []
 +    for pos, block in _chart_offsets(doc, blocks, report['warnings']):
 +        entries.append(
@@ -149,51 +201,74 @@ index 0000000..0484493
 +                ),
 +            )
 +        )
++    # Tạo table chunks với header/context riêng của từng bảng.
 +    for table in tables:
 +        # Nguồn được backend gắn từ UUID đã kiểm quyền, cùng nguồn được lặp vào chunk.
 +        table = {**table, 'source_url': f'/api/v1/files/{report["file_id"]}/content#page={table["page"]}'}
++        # Xác định đoạn bảng và nhóm hàng có ngữ cảnh trước bước chia text thông thường.
 +        left, right, body, parts, meta = native_table(doc.page_content, table, budget)
 +        meta['source_url'] = f'/api/v1/files/{report["file_id"]}/content#page={table["page"]}'
++        # Không khớp vị trí bảng chắc chắn thì đưa hạn chế vào báo cáo chung.
 +        if 'ordering_warning' in meta:
 +            report['warnings'].append(f'{table["table_id"]}: {meta["ordering_warning"]}')
 +        entries.append(
 +            (left, right, StructuredBlock(page_content=body, chunks=parts, metadata={**doc.metadata, **meta}))
 +        )
++    # Sắp theo offset nguồn; thao tác chèn không tiêu thụ chữ đi trước thao tác thay cùng vị trí.
 +    return sorted(entries, key=lambda e: (e[0], e[1]))
 +
 +
++# Đầu vào: text docs và báo cáo extraction. Đầu ra: blocks theo thứ tự loader, có bảng/chart.
 +def merge_loader_pages(docs, report, budget):
 +    # Trang của PDFLoader đánh từ 0, nguồn MCP đánh từ 1. Mode single dùng dấu phân trang.
++    # Nhóm chart/text PDF theo trang 1-based trước khi đối chiếu loader.
 +    by_page = defaultdict(list)
++    # Mỗi block nguồn giữ trang, bbox và nội dung để tìm mốc chèn.
 +    for block in report['blocks']:
++        # Giữ thứ tự detector trong cùng trang.
 +        by_page[block['page']].append(block)
++    # Loader single-mode cần có dấu phân trang để lập ánh xạ an toàn.
 +    if len(docs) == 1 and 'page' not in docs[0].metadata:
 +        parts = docs[0].page_content.split('\f')
++        # Chỉ chấp nhận tách form-feed khi số trang khớp PDF thật.
 +        if len(parts) == report['total_pages']:
 +            docs = [
 +                Document(page_content=part, metadata={**docs[0].metadata, 'page': i}) for i, part in enumerate(parts)
 +            ]
++    # Thu số trang loader để kiểm tra đầy đủ và đúng thứ tự.
 +    pages = [doc.metadata.get('page') for doc in docs]
++    # Thiếu/nhầm trang thì không chèn hình vào vị trí suy đoán.
 +    if pages != list(range(report['total_pages'])):
 +        # Không xác định được trang từ loader tùy biến: vẫn giữ chart trong manifest
 +        # cho tóm tắt toàn file và giữ nguyên chữ để index. Báo rõ thiếu chart trong index.
++        # Báo rõ nội dung index chưa có đủ chart/table, dù manifest vẫn giữ extraction.
 +        report['complete'] = False
 +        report['warnings'].append('Loader page mapping unavailable; charts retained in manifest only.')
++        # Trả danh sách tương thích pipeline embedding hiện tại.
 +        return docs
 +
 +    tables = defaultdict(list)
 +    for table in report.get('tables', []):
 +        tables[table['page']].append(table)
++    # Danh sách đầu ra giữ xen kẽ chữ, chart và bảng theo vị trí trang.
 +    pieces = []
++    # Đổi chỉ số loader sang trang 1-based đúng với báo cáo PDF.
 +    for index, doc in enumerate(docs, start=1):
++        # Chỉ truyền chart/bảng cùng trang để không ghép nhầm nguồn.
 +        entries = _page_entries(doc, by_page[index], tables[index], report, budget)
 +        # Chỉ tiêu thụ đoạn chữ của bảng đã khớp đủ; chart tại offset bên trong bảng vẫn giữ riêng.
++        # Offset chữ chưa tiêu thụ trong trang/document hiện tại.
 +        start = 0
++        # Duyệt các đoạn cần chèn/thay theo thứ tự offset đã sắp.
 +        for left, right, piece in entries:
++            # Phần chữ trước bảng vẫn cần được giữ để index và tóm tắt.
 +            if left > start:
 +                pieces.append(Document(page_content=doc.page_content[start:left], metadata=doc.metadata))
++            # Thêm chart/table đã đóng gói đúng vị trí giữa chữ nguồn.
 +            pieces.append(piece)
++            # Offset chỉ tiến tới phần đã tiêu thụ, không lùi khi chart nằm trong vùng bảng.
 +            start = max(start, right)
++        # Trang không có bảng/chart và phần chữ cuối trang đều được giữ.
 +        if start < len(doc.page_content) or not entries:
 +            pieces.append(Document(page_content=doc.page_content[start:], metadata=doc.metadata))
 +    # Thứ tự manifest khớp thứ tự đọc thực tế, kể cả hai hình ở hai cột.
@@ -203,14 +278,19 @@ index 0000000..0484493
 +        if isinstance(p, StructuredBlock) and p.metadata['content_type'] == 'chart'
 +    }
 +    report['charts'].sort(key=lambda item: chart_positions[item['chart_id']])
++    # Trả blocks để pack lưu toàn văn và for_index phát chunks nguyên vẹn.
 +    return pieces
 +
 +
++# Đầu vào: blocks có cấu trúc và report. Đầu ra: content toàn văn + manifest chứa offset/chunks.
 +def pack(pieces, report):
 +    # Chỉ lưu offset, loại và metadata để tái tạo đúng chunk từ file.data.content, kể cả khi
 +    # collection tạm mất. File SQL và manifest dùng cùng vòng đời và cùng ACL.
++    # Tạo bảng offset của từng block trong chuỗi toàn văn sẽ lưu SQL.
 +    spans, offset = [], 0
++    # Duyệt đúng thứ tự đọc đã merge để restore tái tạo không đổi vị trí.
 +    for doc in pieces:
++        # Mốc cuối không bao gồm hai newline nối giữa các block.
 +        end = offset + len(doc.page_content)
 +        span = {
 +            'start': offset,
@@ -224,28 +304,39 @@ index 0000000..0484493
 +        if isinstance(doc, StructuredBlock) and (len(doc.chunks) > 1 or doc.chunks[0] != doc.page_content):
 +            # Lưu ranh giới hàng đã chia; bản content đọc toàn file chỉ giữ một bảng.
 +            span['chunks'] = doc.chunks
++        # Lưu phạm vi và metadata của block bên cạnh content cùng vòng đời file.
 +        spans.append(span)
++        # Bù đúng hai newline mà phép join toàn văn thêm vào.
 +        offset = end + 2
 +    content = '\n\n'.join(doc.page_content for doc in pieces)
 +    return content, {**report, 'spans': spans}
 +
 +
++# Đầu vào: file SQL đã qua ACL. Đầu ra: docs/chunks cho Knowledge hoặc re-index.
 +def restore(file):
 +    # Chỉ nhận file đọc từ SQL sau kiểm quyền; bỏ qua các marker do client gửi trong file.meta.
++    # Chỉ tin manifest lưu ở backend, không nhận marker cấu trúc do client giả mạo.
 +    manifest = file.data['chart_manifest']
++    # Dùng toàn văn cùng phiên bản manifest để offset không trỏ sai nội dung.
 +    content = file.data['content']
++    # Danh sách đầu ra giữ xen kẽ chữ, chart và bảng theo vị trí trang.
 +    pieces = []
++    # Khôi phục từng đoạn theo thứ tự đã lưu.
 +    for span in manifest['spans']:
++        # Cắt nguyên block từ toàn văn, giữ cả nhãn và số liệu.
 +        body = content[span['start'] : span['end']]
++        # Cả bảng và chart đều phải trở lại dạng có ranh giới được bảo vệ.
 +        if span['chart'] or span.get('table'):
 +            pieces.append(
 +                StructuredBlock(page_content=body, metadata=span['metadata'], chunks=span.get('chunks', [body]))
 +            )
 +        else:
 +            pieces.append(Document(page_content=body, metadata=span['metadata']))
++    # Đổi blocks thành atomic chunks, tránh mất header khi sao chép sang Knowledge.
 +    return for_index(pieces)
 +
 +
++# Đầu vào: toàn văn và manifest. Đầu ra: chuỗi chuẩn hóa để caller tính hash ingestion.
 +def fingerprint(content, manifest):
 +    # Loại thời gian, cache và số lần OCR khỏi hash: cache nóng/lạnh phải cùng một index.
 +    # collection_name do backend thêm sau lần index đầu; chỉ lấy thuộc tính ảnh hưởng
@@ -281,18 +372,23 @@ index 0000000..0484493
 +    return canonical.replace(f'- Source: /api/v1/files/{manifest["file_id"]}/content#page=', '- Source: PDF#page=')
 +
 +
++# Đầu vào: file đã kiểm quyền, đường dẫn Storage, docs loader, budget.
++# Đầu ra: docs cho index, content đầy đủ, manifest; lỗi sidecar vẫn giữ text ingestion.
 +async def enrich(file, path, docs, chunk_size):
 +    # Chỉ gửi tệp do Storage trả về sau khi index_file kiểm quyền. URL và khóa do admin đặt.
 +    try:
 +        base = os.environ['CHART_INGESTION_URL'].rstrip('/')
 +        key = os.environ['CHART_INGESTION_KEY']
 +
++        # Đầu vào đóng trên path của Storage. Đầu ra: byte PDF trong giới hạn hoặc ValueError.
 +        def read_limited():
 +            limit = int(os.getenv('CHART_MAX_PDF_BYTES', '25000000'))
 +            with Path(path).open('rb') as stream:
 +                content = stream.read(limit + 1)
++            # Đọc dư một byte để phát hiện tệp vượt hạn mức thay vì xử lý PDF bị cắt cụt.
 +            if len(content) > limit:
 +                raise ValueError('PDF exceeds configured size limit.')
++            # Trả byte nguyên vẹn; không sửa PDF gốc.
 +            return content
 +
 +        # Chặn cả lúc đọc file ở backend, trước khi sidecar nhận body.
@@ -307,11 +403,16 @@ index 0000000..0484493
 +                    'X-PDF-Name': quote(file.filename, safe=''),
 +                },
 +            )
++            # HTTP lỗi phải vào nhánh fail-open, không parse nhầm error JSON thành kết quả chart.
 +            response.raise_for_status()
++            # Nhận structured extraction, chưa tạo embedding ở sidecar.
 +            report = response.json()
++        # Chặn phản hồi sai tài liệu trước khi ghép vào nội dung file hiện tại.
 +        if report['file_id'] != file.id:
 +            raise ValueError('Source file mismatch.')
++        # Hợp nhất ở ranh giới sau parsing và trước chunking của RAG.
 +        pieces = merge_loader_pages(docs, report, chunk_size)
++        # Không lưu trùng bản blocks; pack sẽ lưu spans tương ứng toàn văn loader đã merge.
 +        del report['blocks']
 +    except Exception as error:
 +        # Lỗi dịch vụ/loader không làm hỏng upload. Chỉ ghi loại lỗi, không log PDF/token.
@@ -325,53 +426,80 @@ index 0000000..0484493
 +            'charts': [],
 +            'processed_pages': 0,
 +        }
++        # Khi enrichment lỗi, dùng lại nguyên text docs để upload tiếp tục.
 +        pieces = docs
++    # Bảo vệ thêm bảng Markdown mà loader đã đọc được, kể cả khi sidecar lỗi.
 +    pieces = list(markdown_blocks(pieces, chunk_size))
++    # Đóng gói toàn văn và ranh giới chunks để lần re-index giữ đúng ngữ cảnh.
 +    content, manifest = pack(pieces, report)
++    # Bản index dùng chunks; bản content toàn văn và manifest dùng tóm tắt/re-index.
 +    return for_index(pieces), content, manifest
 diff --git a/backend/open_webui/retrieval/table_chunks.py b/backend/open_webui/retrieval/table_chunks.py
 new file mode 100644
-index 0000000..fed99b7
+index 0000000..d8d0c13
 --- /dev/null
 +++ b/backend/open_webui/retrieval/table_chunks.py
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,225 @@
 +import hashlib
 +import json
 +import re
 +
 +
++# Đầu vào: header, delimiter, hàng Markdown, ngân sách ký tự và context.
++# Đầu ra: list[str]; ví dụ mỗi phần đều có Product | Quantity trước Aurora | 417.
 +def split_rows(header, divider, rows, budget, context=''):
 +    # Mỗi phần bắt đầu lại bằng tên cột + dòng phân cách; một hàng quá dài vẫn nguyên vẹn.
 +    # Ngữ cảnh lặp trong chính nội dung embedding, ngân sách tính cả phần này.
 +    prefix = (context + '\n\n' if context else '') + header + '\n' + divider
++    # Tích lũy các chunk hoàn chỉnh; không cắt ngang nội dung một hàng.
 +    chunks = []
++    # Khởi tạo/reset chunk với đầy đủ context và header trước khi thêm hàng.
 +    current = prefix
++    # Xử lý lần lượt từng hàng để giữ thứ tự dữ liệu gốc.
 +    for row in rows:
++        # Chỉ đóng chunk đã có dữ liệu; một hàng quá lớn vẫn được giữ nguyên cùng header.
 +        if current != prefix and len(current) + 1 + len(row) > budget:
++            # Lưu chunk đã đủ context trước khi chuyển sang nhóm hàng tiếp theo.
 +            chunks.append(current)
++            # Khởi tạo/reset chunk với đầy đủ context và header trước khi thêm hàng.
 +            current = prefix
++        # Ghép trọn hàng và ký tự xuống dòng, không tách giá trị khỏi tên cột.
 +        current += '\n' + row
++    # Lưu chunk đã đủ context trước khi chuyển sang nhóm hàng tiếp theo.
 +    chunks.append(current)
++    # Trả các phần đã bảo vệ ranh giới để StructuredChunk bỏ qua splitter thường.
 +    return chunks
 +
 +
++# Đầu vào: các ô dạng chuỗi. Đầu ra: một hàng Markdown an toàn với ký tự phân cột.
 +def _row(cells):
 +    # Escape dấu phân cột và giữ nội dung nhiều dòng trong cùng ô Markdown.
 +    values = [value.replace('\\', '\\\\').replace('|', '\\|').replace('\n', '<br>') for value in cells]
 +    return '| ' + ' | '.join(values) + ' |'
 +
 +
++# Đầu vào: chữ loader của trang, PDFTable dạng dict và ngân sách ký tự.
++# Đầu ra: start/end, toàn bảng, các chunk có context và metadata nguồn.
 +def native_table(text, table, budget):
 +    # Chỉ thay đúng đoạn mà loader trả về đủ các ô liên tiếp, đúng thứ tự.
 +    # Nếu không có mốc duy nhất, giữ chữ gốc và gắn thêm bảng đã đọc ở cuối trang.
++    # Lấy ma trận đã trích xuất; không dùng LLM suy đoán tên cột hoặc số liệu.
 +    headers, rows = table['headers'], table['rows']
++    # Tương thích bảng cũ chưa có header_page; mặc định header nằm ngay trang hiện tại.
 +    header_page = table.get('header_page', table['page'])
++    # Trang nối bảng không in lại header thì chỉ tìm các hàng thực sự hiện diện.
 +    printed = (headers, *rows) if header_page == table['page'] else rows
++    # Escape nội dung ô trước khi tạo regex, tránh số/dấu ngoặc biến thành cú pháp tìm kiếm.
 +    words = [re.escape(w) for row in printed for cell in row for w in cell.split()]
++    # Cho phép loader đổi khoảng trắng/xuống dòng, nhưng phải khớp đủ ranh giới từ.
 +    pattern = r'(?<!\S)' + r'\s+'.join(words) + r'(?!\S)'
++    # Tìm vị trí nguyên bảng trong chữ nguồn để thay đúng đoạn, không mất văn bản khác.
 +    matches = re.finditer(pattern, text)
++    # Lấy kết quả đầu; kiểm tra tiếp bên dưới để loại trường hợp khớp nhiều vị trí.
 +    match = next(matches, None)
++    # Mặc định chèn cuối trang và không xóa chữ nào nếu không có mốc tin cậy.
 +    start = end = len(text)
++    # Metadata giữ nguồn và tên cột ở kiểu vô hướng phù hợp vector store.
 +    meta = {
 +        'content_type': 'table',
 +        'table_id': table['table_id'],
@@ -381,34 +509,47 @@ index 0000000..fed99b7
 +        'table_headers': json.dumps(headers, ensure_ascii=False),
 +    }
 +    head, divider, body = _row(headers), _row(['---'] * len(headers)), [_row(row) for row in rows]
++    # Loader có thể đã trả Markdown; thử đối chiếu ma trận ô thay vì chữ phẳng.
 +    if not match and '|' in text:
++        # Chuẩn hóa cả header và dữ liệu để không nhầm hai bảng có cùng tên cột.
 +        expected = [_cells(head), *map(_cells, body)]
 +        spans = [
 +            (a, b)
 +            for a, b, _, _ in markdown_tables(text, budget)
 +            if [_cells(line) for i, line in enumerate(text[a:b].splitlines()) if i != 1] == expected
 +        ]
++        # Chỉ thay nội dung khi xác định được đúng một bảng tương ứng.
 +        if len(spans) == 1:
++            # Ghi phạm vi bảng Markdown gốc để adapter thay bằng StructuredBlock.
 +            start, end = spans[0]
++    # Chữ phẳng phải có duy nhất một vị trí khớp trước khi cho phép thay thế.
 +    if match and next(matches, None) is None:
++        # Giữ hai offset dùng cắt chữ trước/sau bảng mà không đổi thứ tự trang.
 +        start, end = match.span()
++    # Không có vùng thay thế chắc chắn thì báo hạn chế thứ tự thay vì đoán.
 +    elif start == end:
 +        meta['ordering_warning'] = (
 +            'Table cell text has no unique contiguous match on source page; original text retained.'
 +        )
 +    # Chỉ đưa chữ có bằng chứng từ nguồn; thiếu caption/đơn vị thì giữ trống.
++    # Lấy heading/caption/before/after do bộ liên kết không gian đọc được từ PDF.
 +    context = table.get('context', {})
++    # Chỉ lưu context có nội dung, không tạo nhãn/đơn vị giả khi nguồn thiếu.
 +    meta.update({key: value for key, value in context.items() if value})
++    # Đưa trang, ID và context vào chính text embedding; chỉ có metadata là chưa đủ.
 +    prefix = '\n'.join(
 +        [
 +            f'Table {table["table_id"]} — page {table["page"]}, header page {header_page}',
 +            *(f'{key}: {value}' for key, value in context.items() if value),
 +        ]
 +    )
++    # Mọi nhóm hàng được lặp context và header ngay tại bước tạo chunk.
 +    chunks = split_rows(head, divider, body, budget, prefix)
++    # Kiểm tra phần vượt ngân sách do một hàng/context không thể chia an toàn.
 +    if any(len(chunk) > budget for chunk in chunks):
 +        # Giữ nguyên một hàng không thể chia giữa các cột; metadata báo vượt ngân sách.
 +        meta['chunk_size_warning'] = 'One complete table row plus its column header exceeds the character budget.'
++    # Bản toàn văn chỉ giữ một bảng; bản index dùng các nhóm hàng có ngữ cảnh lặp.
 +    return start, end, '\n'.join([head, divider, *body]), chunks, meta
 +
 +
@@ -417,46 +558,85 @@ index 0000000..fed99b7
 +_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 +
 +
++# Đầu vào: một dòng Markdown. Đầu ra: ô theo thứ tự, bỏ pipe viền ngoài.
 +def _cells(line):
++    # Bỏ khoảng trắng ngoài để xử lý cả bảng có thụt lề.
 +    line = line.strip()
++    # Không có dấu phân cột thì không coi đây là hàng bảng.
 +    if '|' not in line:
++        # Trả không có ô để detector bỏ qua dòng văn bản thường.
 +        return []
++    # Pipe có escape là nội dung ô, không phải ranh giới cột.
 +    cells = re.split(r'(?<!\\)\|', line)
++    # Pipe mở đầu sinh ô rỗng kỹ thuật, cần bỏ để đếm cột đúng.
 +    if cells and cells[0] == '':
++        # Bỏ ô kỹ thuật ở viền trái, giữ các ô trống ở giữa.
 +        cells.pop(0)
++    # Pipe cuối dòng cũng sinh ô kỹ thuật ngoài bảng.
 +    if cells and cells[-1] == '':
++        # Bỏ ô viền phải, không dịch vị trí dữ liệu các cột.
 +        cells.pop()
++    # Chuẩn hóa khoảng trắng quanh từng ô mà giữ nguyên chữ và số bên trong.
 +    return [cell.strip() for cell in cells]
 +
 +
++# Đầu vào: chữ loader và ngân sách ký tự. Đầu ra: iterator offset, chunks, metadata.
++# Ví dụ bảng dài chia nhiều phần nhưng tên cột và đoạn giải thích có mặt ở mỗi phần.
 +def markdown_tables(text, budget):
 +    # Phát hiện trước splitter; bỏ qua ví dụ nằm trong code fence và chữ thường chứa dấu |.
++    # Giữ ký tự xuống dòng để offset trả về vẫn đúng trong chuỗi gốc.
 +    lines = text.splitlines(keepends=True)
++    # Mốc đầu dòng đầu tiên là 0; các mốc sau là tổng độ dài dòng trước.
 +    offsets = [0]
++    # Dựng bảng tra offset một lần, tránh tính lại khi phát hiện nhiều bảng.
 +    for line in lines:
++        # Cộng cả xuống dòng để cắt đúng nguyên văn nguồn.
 +        offsets.append(offsets[-1] + len(line))
++    # Con trỏ dòng hiện tại, tăng sau mỗi ứng viên hoặc bảng đã đọc.
 +    i = 0
++    # Trạng thái code fence; nội dung ví dụ code không được index như bảng thật.
 +    fence = ''
++    # Cần tối thiểu header, delimiter và một hàng dữ liệu.
 +    while i + 2 < len(lines):
++        # Nhận diện dấu mở/đóng khối code Markdown trước khi dò header.
 +        marker = _FENCE.match(lines[i])
++        # Cập nhật trạng thái code rồi bỏ qua dòng fence.
 +        if marker:
++            # Lấy chuỗi backtick hoặc dấu ngã để so khớp loại fence.
 +            mark = marker[1]
++            # Chưa ở trong code thì đây là fence mở.
 +            if not fence:
++                # Ghi loại và độ dài fence để tránh đóng nhầm khối code.
 +                fence = mark
++            # Chỉ đóng khi cùng loại, đủ dài và không có chữ theo sau.
 +            elif mark.startswith(fence) and not lines[i][marker.end() :].strip():
++                # Trạng thái code fence; nội dung ví dụ code không được index như bảng thật.
 +                fence = ''
++            # Chuyển sang dòng kế để vòng lặp luôn tiến lên khi chưa thấy bảng.
 +            i += 1
++            # Bỏ ứng viên không hợp lệ/code fence, tiếp tục dò phần còn lại.
 +            continue
++        # Chỉ đọc tên cột bên ngoài khối code.
 +        headers = _cells(lines[i]) if not fence else []
++        # Yêu cầu ít nhất hai cột và dòng delimiter ngay dưới header.
 +        dividers = _cells(lines[i + 1]) if len(headers) >= 2 else []
++        # Số cột và cú pháp ---/:---: phải hợp lệ để tránh nhầm câu văn có pipe.
 +        if not dividers or len(dividers) != len(headers) or not all(_DIVIDER.fullmatch(x) for x in dividers):
++            # Chuyển sang dòng kế để vòng lặp luôn tiến lên khi chưa thấy bảng.
 +            i += 1
++            # Bỏ ứng viên không hợp lệ/code fence, tiếp tục dò phần còn lại.
 +            continue
++        # Dữ liệu bắt đầu ngay sau header và delimiter.
 +        end = i + 2
++        # Chỉ nhận các hàng liên tiếp có đúng số cột.
 +        while end < len(lines) and len(_cells(lines[end])) == len(headers):
++            # Mở rộng bảng thêm một hàng đã xác thực cấu trúc.
 +            end += 1
++        # Chỉ phát ra bảng nếu có ít nhất một hàng dữ liệu.
 +        if end > i + 2:
++            # Bỏ newline cuối từng hàng để split_rows tự ghép đúng một lần.
 +            body = [line.rstrip('\r\n') for line in lines[i + 2 : end]]
++            # Giữ toàn bảng nguyên văn cho ID và bản nội dung đầy đủ.
 +            content = text[offsets[i] : offsets[end]]
 +            # Heading và đoạn sát bảng giúp hiểu kỳ báo cáo, đơn vị, ngoại lệ khi chỉ lấy một chunk.
 +            heading = next((line.strip() for line in reversed(lines[:i]) if line.lstrip().startswith('#')), '')
@@ -470,7 +650,9 @@ index 0000000..fed99b7
 +                if value
 +            )
 +            chunks = split_rows(lines[i].rstrip('\r\n'), lines[i + 1].rstrip('\r\n'), body, budget, context)
++            # Hash nội dung giúp phân biệt bảng thay đổi; offset phân biệt hai bảng giống nhau.
 +            digest = hashlib.sha256(content.encode()).hexdigest()[:12]
++            # Trả vị trí và chunks để adapter giữ chữ ngoài bảng theo thứ tự gốc.
 +            yield (
 +                offsets[i],
 +                offsets[end],
@@ -481,9 +663,10 @@ index 0000000..fed99b7
 +                    'table_headers': json.dumps(headers, ensure_ascii=False),
 +                },
 +            )
++        # Tiếp tục sau bảng vừa nhận diện, tránh sinh lại cùng bảng.
 +        i = end
 diff --git a/backend/open_webui/routers/files.py b/backend/open_webui/routers/files.py
-index 8d63693..deb70df 100644
+index 8d63693..bd38ded 100644
 --- a/backend/open_webui/routers/files.py
 +++ b/backend/open_webui/routers/files.py
 @@ -49,6 +49,7 @@ from open_webui.models.users import Users
@@ -494,40 +677,47 @@ index 8d63693..deb70df 100644
  from open_webui.routers.retrieval import ProcessFileForm, index_file, process_file
  from open_webui.storage.provider import Storage
  from open_webui.utils.auth import get_admin_user, get_verified_user
-@@ -540,6 +541,7 @@ async def list_files(
+@@ -540,6 +541,8 @@ async def list_files(
          for file in result.items:
              if file.data and 'content' in file.data:
                  del file.data['content']
++                # Ẩn cả manifest chứa số liệu khi caller yêu cầu danh sách không kèm nội dung.
 +                file.data.pop('chart_manifest', None)
  
      return result
  
-@@ -553,6 +555,7 @@ async def _search_files(filename: str, content: bool, skip: int, limit: int, use
+@@ -553,6 +556,8 @@ async def _search_files(filename: str, content: bool, skip: int, limit: int, use
          for file in files:
              if file.data and 'content' in file.data:
                  del file.data['content']
++                # Ẩn cả manifest chứa số liệu khi caller yêu cầu danh sách không kèm nội dung.
 +                file.data.pop('chart_manifest', None)
      return files
  
  
-@@ -660,6 +663,16 @@ async def get_file_by_id(id: str, user=Depends(get_verified_user), db: AsyncSess
+@@ -660,6 +665,21 @@ async def get_file_by_id(id: str, user=Depends(get_verified_user), db: AsyncSess
          )
  
  
 +@router.get('/{id}/charts')
++# Đầu vào: UUID và user đăng nhập. Đầu ra: manifest toàn file sau ACL, không cần gọi MCP lại.
 +async def get_file_charts(id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)):
 +    # Dùng đúng ACL của API file. Manifest đọc từ SQL, không gọi MCP hoặc Top-K khi tóm tắt.
++    # Dùng quyền truy cập file hiện tại cho cả chart và bảng đã trích xuất.
 +    file = await get_file_by_id(id, user=user, db=db)
++    # Đọc manifest gắn cùng vòng đời bản ghi SQL của file.
 +    manifest = (file.data or {}).get('chart_manifest')
++    # File chưa enrich không được trả manifest rỗng như đã xử lý đầy đủ.
 +    if manifest is None:
 +        raise HTTPException(status_code=404, detail='No chart manifest for this file.')
++    # Trả extraction/coverage; spans là cấu trúc nội bộ phục vụ restore, không cần cho API đọc.
 +    return {key: value for key, value in manifest.items() if key != 'spans'}
 +
 +
  @router.get('/{id}/process/status')
  async def get_file_process_status(
      id: str,
-@@ -1053,6 +1066,14 @@ async def rename_file_by_id(
+@@ -1053,6 +1073,15 @@ async def rename_file_by_id(
  async def delete_file_by_id(
      request: Request, id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
  ):
@@ -538,11 +728,12 @@ index 8d63693..deb70df 100644
 +    return await _delete_file(request, id, user, db)
 +
 +
++# Đầu vào: UUID/user/session. Đầu ra: kết quả xóa hiện có; wrapper chia sẻ khóa với re-index.
 +async def _delete_file(request, id, user, db):
      file = await Files.get_file_by_id(id, db=db)
  
      if not file:
-@@ -1079,7 +1100,12 @@ async def delete_file_by_id(
+@@ -1079,7 +1108,12 @@ async def delete_file_by_id(
          if result:
              try:
                  await asyncio.to_thread(Storage.delete_file, file.path)
@@ -557,7 +748,7 @@ index 8d63693..deb70df 100644
                  log.exception(e)
                  log.error('Error deleting files')
 diff --git a/backend/open_webui/routers/retrieval.py b/backend/open_webui/routers/retrieval.py
-index 3588941..4880d5b 100644
+index 3588941..47c9a1a 100644
 --- a/backend/open_webui/routers/retrieval.py
 +++ b/backend/open_webui/routers/retrieval.py
 @@ -2,6 +2,7 @@ from __future__ import annotations
@@ -584,10 +775,12 @@ index 3588941..4880d5b 100644
  from open_webui.retrieval.loaders.youtube import YoutubeLoader, YoutubeTranscriptError
  from open_webui.retrieval.utils import (
      build_loader_from_config,
-@@ -1408,6 +1411,72 @@ def has_duplicate_content(collection_name: str, hash: str, file_id: str | None)
+@@ -1408,6 +1411,74 @@ def has_duplicate_content(collection_name: str, hash: str, file_id: str | None)
      return False
  
  
++# Đầu vào: text docs thường và cấu hình RAG hiện có. Đầu ra: chunks chữ.
++# Tách hàm để bảng/chart không đi qua splitter làm mất header; thuật toán text giữ nguyên.
 +def _split_text_docs(request, docs, config):
 +    if config['rag.enable_markdown_header_text_splitter']:
 +        log.info('Using markdown header text splitter')
@@ -657,7 +850,7 @@ index 3588941..4880d5b 100644
  def _chunk_docs(
      request: Request,
      docs: list[Document],
-@@ -1441,68 +1510,16 @@ def _chunk_docs(
+@@ -1441,68 +1512,20 @@ def _chunk_docs(
              raise ValueError(ERROR_MESSAGES.DUPLICATE_CONTENT)
  
      if split:
@@ -725,18 +918,22 @@ index 3588941..4880d5b 100644
 -            raise ValueError(ERROR_MESSAGES.DEFAULT('Invalid text splitter'))
 +        # StructuredChunk do adapter tạo đã chia theo hàng. Từng đoạn chữ giữa hai hình
 +        # vẫn dùng splitter và cấu hình hiện có, kể cả markdown/token/transformers.
++        # Tích lũy kết quả xen kẽ atomic chart/table chunks và text chunks đã chia.
 +        chunks = []
 +        # Bảng Markdown cũng phải được nhận diện trước cả bước chia theo heading.
 +        if chart_ingestion.ENABLED:
 +            docs = chart_ingestion.for_index(chart_ingestion.markdown_blocks(docs, config['rag.chunk_size']))
 +        for atomic, run in groupby(docs, key=lambda doc: isinstance(doc, chart_ingestion.StructuredChunk)):
++            # Materialize nhóm liên tiếp trước khi groupby chuyển sang nhóm kế tiếp.
 +            group = list(run)
++            # Chunk cấu trúc đi thẳng; chỉ text thường mới chịu chia theo token/ký tự/heading.
 +            chunks.extend(group if atomic else _split_text_docs(request, group, config))
++        # Dùng cùng đầu vào mới cho bước tạo metadata và embedding hiện có.
 +        docs = chunks
  
      if len(docs) == 0:
          raise ValueError(ERROR_MESSAGES.EMPTY_CONTENT)
-@@ -1532,16 +1549,27 @@ async def save_docs_to_vector_db(
+@@ -1532,16 +1555,30 @@ async def save_docs_to_vector_db(
      split: bool = True,
      add: bool = False,
      user: UserModel | None = None,
@@ -747,6 +944,7 @@ index 3588941..4880d5b 100644
          _chunk_docs, request, docs, collection_name, config, metadata=metadata, split=split
      )
  
++    # Snapshot ID cũ của riêng file giúp re-index không xóa dữ liệu file khác.
 +    previous_ids = set()
      try:
          if await ASYNC_VECTOR_DB_CLIENT.has_collection(collection_name=collection_name):
@@ -758,14 +956,16 @@ index 3588941..4880d5b 100644
 +                old = await ASYNC_VECTOR_DB_CLIENT.query(
 +                    collection_name=collection_name, filter={'file_id': replace_file_id}
 +                )
++                # Không đọc được snapshot thì dừng thay thế, tránh mất cơ sở dọn/rollback.
 +                if old is None:
 +                    raise RuntimeError('Could not snapshot indexed file for replacement.')
++                # Collection chưa có chunk file này được coi là snapshot rỗng.
 +                previous_ids = set(old.ids[0]) if has_vector_results(old) else set()
 +            elif overwrite:
                  await ASYNC_VECTOR_DB_CLIENT.delete_collection(collection_name=collection_name)
                  log.info('deleting existing collection %s', collection_name)
              elif add is False:
-@@ -1607,7 +1635,25 @@ async def save_docs_to_vector_db(
+@@ -1607,7 +1644,25 @@ async def save_docs_to_vector_db(
  
                  items = [
                      {
@@ -792,22 +992,24 @@ index 3588941..4880d5b 100644
                          'text': text,
                          'vector': embeddings[idx],
                          'metadata': metadatas[start + idx],
-@@ -1616,7 +1662,8 @@ async def save_docs_to_vector_db(
+@@ -1616,7 +1671,9 @@ async def save_docs_to_vector_db(
                  ]
  
                  inserted_ids.extend(item['id'] for item in items)
 -                await ASYNC_VECTOR_DB_CLIENT.insert(
++                # Re-index dùng upsert ID ổn định; đường ingest thường giữ insert hiện có.
 +                write = ASYNC_VECTOR_DB_CLIENT.upsert if replace_file_id else ASYNC_VECTOR_DB_CLIENT.insert
 +                await write(
                      collection_name=collection_name,
                      items=items,
                  )
-@@ -1625,7 +1672,13 @@ async def save_docs_to_vector_db(
+@@ -1625,7 +1682,14 @@ async def save_docs_to_vector_db(
              # Also on cancellation: a partial collection would make retries skip indexing.
              if inserted_ids:
                  try:
 -                    if add:
 +                    if replace_file_id:
++                        # Rollback chỉ xóa ID mới, giữ chunk đã tồn tại trước lượt index lỗi.
 +                        fresh = list(set(inserted_ids) - previous_ids)
 +                        if fresh:
 +                            await asyncio.shield(
@@ -817,17 +1019,20 @@ index 3588941..4880d5b 100644
                          await asyncio.shield(
                              ASYNC_VECTOR_DB_CLIENT.delete(collection_name=collection_name, ids=inserted_ids)
                          )
-@@ -1635,6 +1688,9 @@ async def save_docs_to_vector_db(
+@@ -1635,6 +1699,12 @@ async def save_docs_to_vector_db(
                      log.exception('failed to remove partially added items from collection %s', collection_name)
              raise
  
++        # Sau khi ghi đủ, tìm chunk phiên bản cũ không còn trong nội dung mới.
 +        stale = previous_ids.difference(inserted_ids)
++        # Chỉ dọn khi có chunk hết hiệu lực để tránh lệnh delete rỗng.
 +        if stale:
++            # Xóa đúng ID cũ của file đã snapshot, không xóa toàn bộ Knowledge collection.
 +            await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=collection_name, ids=list(stale))
          log.info('added %s items to collection %s', len(texts), collection_name)
          return True
      except Exception as e:
-@@ -1676,6 +1732,15 @@ async def index_file(
+@@ -1676,6 +1746,17 @@ async def index_file(
      user,
      db: AsyncSession,
  ):
@@ -839,16 +1044,19 @@ index 3588941..4880d5b 100644
 +    return await _index_file(request, form_data, user, db)
 +
 +
++# Đầu vào: form/user/session từ route. Đầu ra: kết quả index dùng pipeline RAG hiện có.
++# Wrapper index_file giữ khóa cùng file; kiểm quyền trong hàm này vẫn áp dụng trước đọc nguồn.
 +async def _index_file(request, form_data, user, db):
      """Extract or reuse file content and index it without marking completion.
  
      The caller marks completion after all its work, including any knowledge linking.
-@@ -1699,13 +1764,17 @@ async def index_file(
+@@ -1699,13 +1780,18 @@ async def index_file(
                  await _validate_collection_access([collection_name], user, access_type='write')
              collection_names = [collection_name]
  
 +            # Manifest thuộc bản nội dung hiện tại. Sửa chữ thủ công sẽ xóa liên kết chart cũ.
 +            previous_manifest = (file.data or {}).get('chart_manifest')
++            # Chưa enrich thì chưa có manifest mới; không nhận manifest tự khai từ client.
 +            manifest = None
              if form_data.content:
                  # Update the content in the file
@@ -862,14 +1070,16 @@ index 3588941..4880d5b 100644
                  except Exception:
                      # Audio file upload pipeline
                      pass
-@@ -1735,7 +1804,13 @@ async def index_file(
+@@ -1735,7 +1821,15 @@ async def index_file(
                  )
                  stored_content = (file.data or {}).get('content')
  
 -                if has_vector_results(file_result):
 +                if previous_manifest:
 +                    # Knowledge lấy các chunk đã lưu đúng thứ tự, cả khi vector collection bị mất.
++                    # Tái sử dụng manifest tin cậy cùng nội dung SQL khi thêm file vào Knowledge.
 +                    manifest = previous_manifest
++                    # Khôi phục chunk nguyên hàng/header thay vì chia lại toàn văn đã ghép.
 +                    docs = chart_ingestion.restore(file)
 +                    if not has_vector_results(file_result):
 +                        collection_names.append(file_collection_name)
@@ -877,7 +1087,7 @@ index 3588941..4880d5b 100644
                      # Normal path: reuse the already-processed per-file chunks.
                      docs = [
                          Document(
-@@ -1807,16 +1882,42 @@ async def index_file(
+@@ -1807,16 +1901,44 @@ async def index_file(
                          )
                      ]
                  text_content = ' '.join([doc.page_content for doc in docs])
@@ -910,8 +1120,10 @@ index 3588941..4880d5b 100644
 -                {'content': text_content},
 -                db=db,
 +            # Lưu manifest cùng content sau khi lập index thành công. Không ghi chữ PDF vào log.
++            # Chuẩn bị toàn văn mới; với enrichment chỉ commit sau khi vector index thành công.
 +            data_update = {'content': text_content}
 +            if manifest or previous_manifest:
++                # Lưu/xóa manifest cùng phiên bản content để offset không bị lệch.
 +                data_update['chart_manifest'] = manifest
 +            else:
 +                await Files.update_file_data_by_id(file.id, data_update, db=db)
@@ -926,7 +1138,7 @@ index 3588941..4880d5b 100644
                  await Files.update_file_hash_by_id(file.id, hash, db=db)
                  await publish_event(
                      request,
-@@ -1852,6 +1953,7 @@ async def index_file(
+@@ -1852,6 +1974,7 @@ async def index_file(
                                  'name': file.filename,
                                  'hash': hash,
                              },
@@ -934,7 +1146,7 @@ index 3588941..4880d5b 100644
                              add=(True if form_data.collection_name else False),
                              user=user,
                          )
-@@ -1860,6 +1962,8 @@ async def index_file(
+@@ -1860,6 +1983,8 @@ async def index_file(
                      if result:
                          # Fresh session for the final update.
                          async with get_async_db() as session:
@@ -943,7 +1155,15 @@ index 3588941..4880d5b 100644
                              await Files.update_file_metadata_by_id(
                                  file.id,
                                  {
-@@ -3140,6 +3244,22 @@ async def process_files_batch(
+@@ -2003,6 +2128,7 @@ async def _fetch_url(url: str, max_size_mb: int | str | None) -> dict:
+             base_content_type = content_type.split(';')[0].strip().lower()
+             is_attachment = content_disposition.split(';')[0].strip().lower() == 'attachment'
+ 
++            # Tích lũy kết quả xen kẽ atomic chart/table chunks và text chunks đã chia.
+             chunks = []
+             total = 0
+ 
+@@ -3140,6 +3266,22 @@ async def process_files_batch(
                  )
                  continue
  
@@ -966,7 +1186,7 @@ index 3588941..4880d5b 100644
              text_content = file.data.get('content', '')
              hash = calculate_sha256_string(text_content)
              if hash in seen_hashes or await run_in_threadpool(has_duplicate_content, collection_name, hash, file.id):
-@@ -3187,13 +3307,15 @@ async def process_files_batch(
+@@ -3187,13 +3329,16 @@ async def process_files_batch(
              )
  
              # Update all files with collection name
@@ -978,6 +1198,7 @@ index 3588941..4880d5b 100644
          except Exception as e:
              log.error(f'process_files_batch: Error saving documents to vector DB: {str(e)}')
              for file_result in file_results:
++                # Batch đã index riêng chart/table không được đánh dấu lỗi do nhóm text khác thất bại.
 +                if file_result.status != 'prepared':
 +                    continue
                  file_result.status = 'failed'

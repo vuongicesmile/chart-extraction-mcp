@@ -68,7 +68,7 @@ Các biến của Compose chính cho service chart được liệt kê trong [.e
 5. Adapter dùng chính chuỗi của loader để chèn tại caption hoặc các dòng mốc duy nhất, có thể khớp khoảng trắng khác nhau. Nhờ vậy thứ tự chữ hai cột, OCR bổ sung, nhãn và chú thích gốc được bảo toàn. Nếu thiếu mốc, adapter chèn ở cuối **trang đó** và ghi `ordering_warning`. Với loader tùy biến thiếu ranh giới trang, adapter lưu các chart trong manifest, index chữ gốc và báo thiếu chart trong index.
 6. SQL giữ một bảng đầy đủ cho mỗi chart hoặc bảng. Mỗi đoạn bảng lặp lại toàn bộ tên cột và dòng phân cách, kèm hàng dữ liệu trọn vẹn. Header luôn nằm trong nội dung được embedding cùng từng hàng, nên truy vấn top‑1 không phụ thuộc chunk trước. Các bảng Markdown có header/dòng gạch ngang cũng được nhận diện trước splitter. Markdown và bảng vector dùng metadata `content_type=table`, `table_id`, `table_headers`, `table_part`, `table_parts`. Với PDF chia trang, header lặp lại trong chunk dữ liệu và manifest ghi riêng trang của header.
 7. SQL giữ một bảng đầy đủ cho mỗi chart, kể cả khi cần nhiều chunk để embedding. Mỗi chart chunk lặp tiêu đề, nguồn, đơn vị, trạng thái và cảnh báo, rồi chứa một hoặc nhiều hàng trọn vẹn. Nếu riêng tiêu đề cộng một hàng đã quá dài, metadata có `chunk_size_warning`. Metadata có cả `file_id`, `chart_id`, `page_number` bắt đầu từ 1, `page` bắt đầu từ 0 theo loader WebUI, `chart_part`, `chart_parts`, phiên bản và bbox mã hóa JSON.
-6. Khi lập lại index, fingerprint gồm phiên bản và layout có ranh giới hàng. Mỗi file sử dụng ID chunk xác định. Backend ghi bản mới, rồi xóa ID cũ của chính file trong collection. Cả hai đường thêm vào Knowledge dùng manifest đã lưu trong SQL. Xóa file dọn collection riêng, dữ liệu Knowledge liên quan và hàng SQL chứa manifest. Cache số liệu theo hash có TTL như ở MCP.
+8. Khi lập lại index, fingerprint gồm phiên bản và layout có ranh giới hàng. Mỗi file sử dụng ID chunk xác định. Backend ghi bản mới, rồi xóa ID cũ của chính file trong collection. Cả hai đường thêm vào Knowledge dùng manifest đã lưu trong SQL. Xóa file dọn collection riêng, dữ liệu Knowledge liên quan và hàng SQL chứa manifest. Cache số liệu theo hash có TTL như ở MCP.
 
 ## Ví dụ trước và sau
 
@@ -123,7 +123,7 @@ uv run pytest -q
 uv run pytest -qs tests/live_openwebui.py
 ```
 
-Bộ mặc định gồm **34 test đạt**, bao gồm phát hiện bảng kẻ khung, giữ số/ô rỗng, bỏ qua trang header không rõ, nhận Markdown ngoài fenced code block, xử lý ô có dấu pipe, chia hàng với header, nối bảng qua trang có marker và đường cột khớp. Bộ dùng pytest, PyMuPDF, ReportLab và Tesseract. Trên Mac đã có container OCR của repo, thêm `scripts/ocr` vào `PATH` để dùng wrapper Tesseract. Bài live tạo stack có tên ngẫu nhiên, dùng model embedding đi kèm image, kiểm tra hai tài khoản người dùng và dọn riêng volume của stack. Không cần khóa LLM bên ngoài.
+Bộ mặc định gồm **35 test đạt**, bao gồm phát hiện bảng kẻ khung, giữ số/ô rỗng, bỏ qua trang header không rõ, nhận Markdown ngoài fenced code block, xử lý ô có dấu pipe, chia hàng với header, nối bảng qua trang có marker và đường cột khớp. Bộ dùng pytest, PyMuPDF, ReportLab và Tesseract. Trên Mac đã có container OCR của repo, thêm `scripts/ocr` vào `PATH` để dùng wrapper Tesseract. Bài live tạo stack có tên ngẫu nhiên, dùng model embedding đi kèm image, kiểm tra hai tài khoản người dùng và dọn riêng volume của stack. Không cần khóa LLM bên ngoài.
 
 Coverage đo các **ứng viên detector quan sát được**. `processed_pages`, `total_pages`, `total_detected_charts`, `complete` và `warnings` cho biết phạm vi quét, hình thiếu dữ liệu và các giới hạn. Khi hết số trang, tổng chart phát hiện chỉ áp dụng cho phần đã quét. Dữ liệu đọc theo hình học có thể sai số ngay cả khi trạng thái là `ok`. Biểu đồ không caption và không có dấu hiệu detector hỗ trợ có thể bị bỏ sót.
 
@@ -147,7 +147,7 @@ Open WebUI bản đầy đủ dùng PDFLoader có trang hoặc mode single với
 
 ## Kết quả đo
 
-Bộ mặc định có **34 test đạt**, bao gồm các test MCP trước đó và các ca dữ liệu ước lượng, thiếu nhãn, nhiều chart cùng trang, caption không nhận diện được, một hình lỗi, giới hạn coverage, OCR và Vision mock. Ruff lint và kiểm tra format đạt.
+Bộ mặc định có **35 test đạt**, bao gồm các test MCP trước đó và các ca dữ liệu ước lượng, thiếu nhãn, nhiều chart cùng trang, caption không nhận diện được, một hình lỗi, giới hạn coverage, OCR và Vision mock. Ruff lint và kiểm tra format đạt.
 
 Bài live đầu hoàn tất trong **62,10 giây**, gồm khởi động và dọn stack thử. Phần enrichment hai trang đo được **29,61 ms** ở lượt đầu và **6,16 ms** ở lượt có hai cache hit. Bài live dùng Open WebUI v0.13.4, SQLite, Chroma và `sentence-transformers/all-MiniLM-L6-v2`. PDF đầu vào có hai trang và hai biểu đồ vector. E2E tạo riêng một bảng ReportLab 20 hàng và một bảng Markdown 20 hàng, đặt ngân sách chunk mặc định để hàng cuối `Aurora telescope | 417 | 26.75` rơi khỏi chunk đầu. Với ngân sách chunk mặc định, index ban đầu có **5 chunk, trong đó có 2 chart**. Tắt container chart rồi truy vấn thì top‑1 cho câu hỏi lát tròn vẫn chứa **blue ≈60%**; truy vấn doanh thu tìm được **Q3 = 75 USD** trong top‑3. Hai đường thêm file vào Knowledge giữ chart chunk. Lập index lại cùng cấu hình giữ nguyên tập ID. Giảm giới hạn xuống một chart loại số liệu cũ khỏi index và vẫn giữ chữ ở trang hai. Với ngân sách 240 ký tự, ba hàng doanh thu thành ba chart chunk, mỗi phần có nguồn và đơn vị; SQL giữ một bảng duy nhất. Kiểm tra xóa đếm trực tiếp trong Chroma SQLite và thấy 0 hàng mang file ID đó. Bài thử cũng kiểm tra tài khoản khác bị từ chối, lỗi service vẫn ingest text, và upload khi tắt tính năng đi qua luồng cũ. Với bảng PDF ReportLab và bảng Markdown riêng, mỗi bảng tạo 4 chunk. Query top‑1 trả hàng Aurora telescope | 417 | 26.75 cùng header Product | Units in stock | Unit price (USD). Re-index giữ tập ID, thêm vào Knowledge giữ cả bốn chunk, còn toàn văn PDF chỉ có một header và một bản hàng dữ liệu. Truy vấn top‑1 cho cả PDF và Markdown trả kèm `Product`, `Units in stock` và `Unit price (USD)`. Re-index giữ ID bảng và thêm vào Knowledge giữ đủ bốn chart/table chunk, đúng header.
 
@@ -155,6 +155,38 @@ Bài live đầu hoàn tất trong **62,10 giây**, gồm khởi động và d�
 
 ## Ngữ cảnh trong table extraction
 
-Phiên bản enrichment 7.3 trả thêm context cho từng bảng PDF gồm heading, caption theo mẫu Table/Bảng và đoạn giải thích gần phía trước/sau theo tọa độ. Mỗi chunk embedding lặp context, tên cột, trang của bảng, trang header và đường dẫn nguồn. Khi bảng tiếp nối đã được xác minh qua dấu tiếp tục và biên cột, context đầu bảng được giữ để các điều kiện hoặc đơn vị còn đi cùng hàng ở trang sau. Markdown dùng heading và phần văn bản sát bảng, bỏ qua dòng bảng và marker code fence khi lấy phần giải thích.
+Phiên bản enrichment 7.3 trả thêm context cho từng bảng PDF gồm heading, caption theo mẫu Table/Bảng và đoạn giải thích gần phía trước/sau theo tọa độ. Mỗi chunk PDF embedding lặp context, tên cột, trang của bảng và trang header. Đường dẫn nguồn nằm trong metadata `source_url`; nội dung chunk bảng hiện chưa lặp đường dẫn này. Khi bảng tiếp nối đã được xác minh qua dấu tiếp tục và biên cột, context đầu bảng được giữ để các điều kiện hoặc đơn vị còn đi cùng hàng ở trang sau. Markdown dùng heading và phần văn bản sát bảng, bỏ qua dòng bảng và marker code fence khi lấy phần giải thích.
 
 Ngân sách chunk tính cả context. Nếu header, context và một hàng vượt giới hạn, chunk giữ nguyên hàng và ghi cảnh báo vượt ngân sách. Những trường chưa tìm thấy được để trống. Vị trí gần bảng chỉ là bằng chứng liên kết không gian, tài liệu nhiều cột hoặc ghi chú ở trang xa có thể cần đối chiếu thủ công.
+
+
+## Cách đọc code và kết quả kiểm tra khi mở PR
+
+Các hàm mới có chú thích tiếng Việt tại từng bước xử lý, giải thích đầu vào, đầu ra và lý do giữ dữ liệu. Các dòng cùng một biểu thức nhiều dòng dùng chung chú thích trước biểu thức. Có thể đọc theo thứ tự sau:
+
+1. `app/services/ingestion_http.py`: nhận byte PDF từ backend đã kiểm quyền, kiểm khóa service và giới hạn upload.
+2. `app/services/enrichment.py`: mở PDF một lần, gọi detector/extractor, gộp coverage và xử lý lỗi từng hình.
+3. `app/services/pdf_tables.py`: nhận dạng ô, xác minh header, nối trang có bằng chứng và lấy context.
+4. `app/services/document_content.py`: serialize số liệu/evidence, chia chart theo hàng, chèn cùng trang.
+5. Open WebUI `backend/open_webui/retrieval/chart_ingestion.py`: ghép với loader, giữ manifest và tạo `StructuredChunk`.
+6. Open WebUI `backend/open_webui/retrieval/table_chunks.py`: lặp context và header trong từng nhóm hàng.
+7. Open WebUI `backend/open_webui/routers/retrieval.py`: đưa chunk cấu trúc nguyên vẹn vào embedding/index hiện có; cập nhật và dọn ID khi re-index.
+
+Ví dụ dưới đây minh họa chunk bảng khi nguồn có đủ heading, caption và ghi chú đơn vị. Không suy ra trường thiếu từ tên cột hoặc câu hỏi.
+
+```text
+Table p1-table-1 — page 1, header page 1
+heading: Inventory report
+caption: Table 1. Inventory
+before: Prices in USD.
+
+| Product | Units in stock | Unit price (USD) |
+| --- | --- | --- |
+| Aurora telescope | 417 | 26.75 |
+```
+
+Khi bảng dài, mỗi nhóm hàng sau vẫn có phần context và tên cột trên. Chữ gốc quanh bảng tiếp tục tồn tại trong toàn văn. Ranh giới này được giữ bằng `StructuredChunk` trước bước splitter thông thường.
+
+Lượt bổ sung chú thích đối chiếu AST của 38 file Python với phiên bản trước, không có thay đổi cây cú pháp. Bài live gần nhất trước lượt chỉ thêm chú thích đạt 1 test trong 66,37 giây trên stack riêng. Các số đo 4 chunk bảng ở mục trước thuộc phiên bản trước khi lặp đầy đủ context; số chunk hiện phụ thuộc độ dài context và ngân sách, không cố định là 4.
+
+Tích hợp đã kiểm thử trên stack Docker biệt lập. UI local đang chạy tại cổng 3001 chưa được triển khai bản này. Cần build adapter, bật cấu hình ở cả hai service và re-index tài liệu cũ để số liệu bảng/chart có mặt trong index.

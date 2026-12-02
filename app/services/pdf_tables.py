@@ -22,6 +22,7 @@ class TableTail:
 _CONTINUED = re.compile(r"\b(?:continued|tiếp theo|tiếp tục)\b", re.IGNORECASE)
 
 
+# Đầu vào: hàng ô dạng chữ/None. Đầu ra: bool cho biết hàng có vẻ chứa số liệu.
 def data_like(row):
     # Số lượng/giá là dấu hiệu của hàng dữ liệu; năm vẫn có thể là tên cột.
     return any(
@@ -31,37 +32,57 @@ def data_like(row):
     )
 
 
+# Đầu vào: trang đang mở, nét vector, danh sách cảnh báo và trạng thái trang trước.
+# Đầu ra: list[PDFTable]; warnings/tails được cập nhật tại chỗ cho lần quét trang kế.
 def read_tables(page, drawings, warnings, tails=None):
     """Đọc ô theo hình học khi trang PDF còn mở và đang giữ khóa MuPDF."""
+    # Tích lũy bảng hợp lệ riêng trên trang này, không dùng chung giữa tài liệu.
     result = []
+    # Chụp trạng thái bảng cuối trang trước trước khi chuẩn bị trạng thái trang hiện tại.
     previous = list(tails or [])
+    # Caller batch truyền list để theo dõi nối trang; caller độc lập có thể bỏ qua.
     if tails is not None:
+        # Xóa trạng thái cũ để không nối nhầm qua một trang không có bảng.
         tails.clear()
+    # Không có nét vector thì detector lines_strict không có bằng chứng tạo ô.
     if not drawings:
+        # Trả các bảng đã đọc được; bảng bị bỏ qua vẫn còn chữ gốc trong loader.
         return result
+    # Dùng cùng lớp dòng chữ với chart để liên kết heading/caption/đơn vị.
     lines = text_lines(page)
     captions = re.compile(r"^(?:table|bảng)\s*(?:\d+)?", re.IGNORECASE)
+    # Đổi số trang nội bộ bắt đầu từ 0 sang số trang nguồn bắt đầu từ 1.
     number = page.number + 1
+    # Giới hạn độ phức tạp trước khi gọi detector để tránh chi phí hình học quá lớn.
     if len(drawings) > 4000:
         warnings.append(f"Page {number}: table detection skipped at graphics limit.")
+        # Trả các bảng đã đọc được; bảng bị bỏ qua vẫn còn chữ gốc trong loader.
         return result
     for index, table in enumerate(
         page.find_tables(strategy="lines_strict", paths=drawings).tables, 1
     ):
+        # Bỏ vùng một cột hoặc không có hàng, tránh coi khung trang trí là bảng dữ liệu.
         if table.col_count < 2 or table.row_count < 1:
             continue
+        # ID xác định theo trang và thứ tự detector để manifest liên kết được từng bảng.
         table_id = f"p{number}-table-{index}"
         # Giới hạn trước khi sao chép toàn bộ ô. Caller vẫn giữ chữ loader khi gặp bảng quá lớn.
         if table.row_count * table.col_count > 10000:
             warnings.append(f"{table_id}: table exceeds 10000 cells; retained loader text.")
             continue
+        # Chuyển vùng ô đã phát hiện thành ma trận chữ, chưa ép số hoặc đoán tên cột.
         cells = table.extract()
         # PyMuPDF phân biệt header bên ngoài lưới và hàng đầu trong lưới.
         # Giữ ô trống đúng vị trí để số ở cột kế bên không bị dịch sang trái.
+        # Header ngoài lưới lấy từ PyMuPDF; header trong lưới lấy hàng đầu.
         headers = table.header.names if table.header.external else cells[0]
+        # Header ngoài lưới không tiêu thụ hàng dữ liệu đầu tiên.
         rows = cells if table.header.external else cells[1:]
+        # Mặc định tên cột nằm cùng trang; chỉ đổi khi đủ bằng chứng bảng nối trang.
         header_page = number
+        # Chuẩn hóa vùng bảng để so vị trí và lấy context lân cận.
         box = pymupdf.Rect(table.bbox)
+        # Biên cột dùng kiểm tra hai phần bảng có cùng bố cục, không chỉ cùng số cột.
         edges = (box.x0, *(cell[2] for cell in table.rows[0].cells if cell))
         # Chỉ nối bảng khi trang kế có dấu “continued/tiếp theo”, biên cột trùng và
         # hai bảng gần mép phân trang. Hai bảng độc lập cùng số cột không đủ bằng chứng.
@@ -73,12 +94,19 @@ def read_tables(page, drawings, warnings, tails=None):
             and len(edges) == table.col_count + 1
             and all(abs(a - b) <= 2 for a, b in zip(t.edges, edges, strict=True))
         ]
+        # Chỉ tìm tín hiệu tiếp nối trong dải chữ ngay trên bảng.
         above = pymupdf.Rect(box.x0, max(0, box.y0 - 65), box.x1, box.y0)
+        # Bảng phải gần đầu trang và có chữ tiếp nối rõ ràng trước khi mượn header.
         continued = box.y0 < 120 and _CONTINUED.search(page.get_textbox(above))
+        # Chỉ nối khi có đúng một bảng trang trước thỏa biên cột.
         if continued and len(candidates) == 1:
+            # Lấy bảng nguồn duy nhất để truy lại header và ngữ cảnh.
             prior = candidates[0]
+            # Nếu trang mới in lại tên cột, bỏ hàng đó khỏi dữ liệu.
             if cells[0] == prior.headers:
+                # Giữ header hiện tại và phần dữ liệu sau nó.
                 headers, rows = cells[0], cells[1:]
+            # Nếu đầu trang là hàng số liệu thì giữ hàng đó và mượn tên cột trang trước.
             elif data_like(cells[0]):
                 # Giữ nguyên hàng đầu của trang tiếp nối khi header nằm ở trang trước.
                 headers, header_page, rows = prior.headers, prior.header_page, cells
@@ -86,6 +114,7 @@ def read_tables(page, drawings, warnings, tails=None):
                 # Không có header lặp hoặc hàng đầu có dấu hiệu dữ liệu thì không đoán tên cột.
                 warnings.append(f"{table_id}: continuation header unclear; retained loader text.")
                 continue
+        # Bảng không có dữ liệu thực không cần tạo chunk rỗng.
         if not rows or not any(any(cell for cell in row) for row in rows):
             continue
         if not all(h and h.strip() for h in headers) or not any(
@@ -97,7 +126,9 @@ def read_tables(page, drawings, warnings, tails=None):
             # Dòng bắt đầu bằng dữ liệu như “Aurora | 417 | 26.75” không được dùng làm tên cột.
             warnings.append(f"{table_id}: first row resembles data; retained loader text.")
             continue
+        # Header ngoài lưới phải được tính vào vùng nguồn của bảng hiện tại.
         if table.header.external and header_page == number:
+            # Mở rộng bbox để nguồn bao gồm cả tên cột, không chỉ thân bảng.
             box |= pymupdf.Rect(table.header.bbox)
         # Ghi chú đơn vị thường ngắn như "Đơn vị: triệu đồng", vẫn cần lặp vào chunk.
         context = context_for(tuple(box), lines, captions, min_prose_length=1)
@@ -106,6 +137,7 @@ def read_tables(page, drawings, warnings, tails=None):
             context = prior.context.model_copy(
                 update={k: v for k, v in context.model_dump().items() if v}
             )
+        # Đóng gói bảng đã xác thực; giữ chuỗi và vị trí ô để serialization không lệch cột.
         result.append(
             PDFTable(
                 table_id=table_id,
@@ -117,6 +149,9 @@ def read_tables(page, drawings, warnings, tails=None):
                 rows=[[v or "" for v in row] for row in rows],
             )
         )
+        # Chỉ bảng sát cuối trang mới là ứng viên nối sang trang kế tiếp.
         if tails is not None and page.rect.height - box.y1 < 110:
+            # Lưu bản sao tên cột/context trong phạm vi PDF này, không lưu trạng thái toàn cục.
             tails.append(TableTail(number, header_page, list(headers), edges, context))
+    # Trả các bảng đã đọc được; bảng bị bỏ qua vẫn còn chữ gốc trong loader.
     return result
