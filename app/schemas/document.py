@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.schemas.chart import Box, Extraction
+from app.schemas.chart import Box, ChartContext, Extraction
 
 
 # Metadata vô hướng dùng được cả với Chroma. bbox trong block vẫn giữ tọa độ PDF gốc.
@@ -23,6 +23,8 @@ class PDFTable(BaseModel):
     table_id: str
     page: int
     bbox: Box
+    # Context giữ chữ nguyên văn quanh bảng để mỗi chunk có điều kiện và đơn vị.
+    context: ChartContext = Field(default_factory=ChartContext)
     header_page: int
     headers: list[str]
     rows: list[list[str]]

@@ -63,3 +63,28 @@ def test_pdf_table_header_and_rows_share_every_indexed_chunk(tmp_path):
     )
     assert all("| Product | Units in stock | Unit price (USD) |" in chunk for chunk in continued)
     assert meta["page_number"] == 2 and meta["header_page"] == 1
+
+
+def test_table_context_repeated_with_every_row(tmp_path):
+    module = table_tools(tmp_path)
+    context = {
+        "heading": "2025 Inventory",
+        "caption": "Table 1. Stock",
+        "before": "Values exclude returned goods.",
+        "after": "Prices exclude tax.",
+    }
+    table = {
+        "table_id": "p1-table-1",
+        "page": 1,
+        "header_page": 1,
+        "bbox": [0, 0, 20, 20],
+        "headers": ["Item", "USD"],
+        "rows": [["A", "25"], ["B", "50"]],
+        "context": context,
+    }
+    # Ngân sách nhỏ buộc chia hàng. Mỗi phần phải mang đầy đủ điều kiện loại trừ và đơn vị.
+    _, _, _, chunks, meta = module.native_table("Item USD A 25 B 50", table, 60)
+    assert len(chunks) == 2
+    assert all(all(value in chunk for value in context.values()) for chunk in chunks)
+    assert meta["caption"] == context["caption"]
+    assert "chunk_size_warning" in meta

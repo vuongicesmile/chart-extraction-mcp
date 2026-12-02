@@ -6,7 +6,7 @@ from app.schemas.document import DocumentBlock
 from app.services.chart_service import EXTRACTOR_VERSION
 
 # Tăng khi thứ tự, nội dung hoặc ranh giới chunk thay đổi để backend làm mới index.
-ENRICHMENT_VERSION = f"{EXTRACTOR_VERSION}.2"
+ENRICHMENT_VERSION = f"{EXTRACTOR_VERSION}.3"
 
 
 def chart_chunks(item: Extraction, budget: int) -> list[str]:

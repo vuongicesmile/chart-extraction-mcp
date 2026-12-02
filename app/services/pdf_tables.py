@@ -3,7 +3,10 @@ from dataclasses import dataclass
 
 import pymupdf
 
+from app.schemas.chart import ChartContext
 from app.schemas.document import PDFTable
+from app.services.context_linker import context_for
+from app.services.pdf_parser import text_lines
 
 
 @dataclass
@@ -13,6 +16,7 @@ class TableTail:
     header_page: int
     headers: list[str]
     edges: tuple[float, ...]
+    context: ChartContext
 
 
 _CONTINUED = re.compile(r"\b(?:continued|tiếp theo|tiếp tục)\b", re.IGNORECASE)
@@ -35,6 +39,8 @@ def read_tables(page, drawings, warnings, tails=None):
         tails.clear()
     if not drawings:
         return result
+    lines = text_lines(page)
+    captions = re.compile(r"^(?:table|bảng)\s*(?:\d+)?", re.IGNORECASE)
     number = page.number + 1
     if len(drawings) > 4000:
         warnings.append(f"Page {number}: table detection skipped at graphics limit.")
@@ -93,16 +99,24 @@ def read_tables(page, drawings, warnings, tails=None):
             continue
         if table.header.external and header_page == number:
             box |= pymupdf.Rect(table.header.bbox)
+        # Ghi chú đơn vị thường ngắn như "Đơn vị: triệu đồng", vẫn cần lặp vào chunk.
+        context = context_for(tuple(box), lines, captions, min_prose_length=1)
+        if header_page != number:
+            # Bảng nối trang giữ điều kiện/đơn vị của phần đầu, phần hiện tại bổ sung chú thích.
+            context = prior.context.model_copy(
+                update={k: v for k, v in context.model_dump().items() if v}
+            )
         result.append(
             PDFTable(
                 table_id=table_id,
                 page=number,
                 bbox=tuple(box),
+                context=context,
                 headers=headers,
                 header_page=header_page,
                 rows=[[v or "" for v in row] for row in rows],
             )
         )
         if tails is not None and page.rect.height - box.y1 < 110:
-            tails.append(TableTail(number, header_page, list(headers), edges))
+            tails.append(TableTail(number, header_page, list(headers), edges, context))
     return result
