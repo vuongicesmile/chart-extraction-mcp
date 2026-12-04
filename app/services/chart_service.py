@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
 from time import perf_counter
@@ -279,6 +282,37 @@ class ChartService:
                 f"The selected chart is numbered {caption_number[1]}, not {ordinal}. "
                 "Remove page_number and chart_id to search by chart_number."
             )
+        # MCP đã kiểm quyền và chọn đúng hình. Dùng cùng bộ đọc với luồng upload.
+        return await self.extract_detected_chart(
+            document,
+            chart,
+            result.lines,
+            file_hash=hashlib.sha256(document.content).hexdigest(),
+            crop=lambda: render_chart(document, page, chart.reference.bbox),
+            vision_enabled=self.vision_enabled,
+            question=question,
+            log_values=self.settings.chart_log_values,
+            started=started,
+        )
+
+    async def extract_detected_chart(
+        self,
+        document: ResolvedPDF,
+        chart: DetectedChart,
+        lines: list[TextLine],
+        *,
+        file_hash: str,
+        crop: Callable[[], bytes],
+        vision_enabled: bool,
+        question: str = "",
+        log_values: bool = False,
+        started: float | None = None,
+        fallback_counts: dict[str, int] | None = None,
+    ) -> Extraction:
+        # Vùng đã phát hiện + hàm cắt lười → số liệu có nguồn. Cache hit không render ảnh.
+        # Batch truyền hàm cắt trên PDF đang mở, tránh đọc lại tệp cho từng hình.
+        started = perf_counter() if started is None else started
+        page = chart.reference.page
         reference = chart.reference
         # Ghi vùng và kiểu hình học để biết vì sao request vào nhánh vector hoặc OCR.
         logger.info(
@@ -292,11 +326,9 @@ class ChartService:
             len(chart.sectors),
         )
         # Caption có thể chứa dữ liệu tài liệu; chỉ ghi khi người vận hành bật cờ riêng.
-        if self.settings.chart_log_values:
+        if log_values:
             logger.info("chart.caption: %s | Chú thích %r.", reference.chart_id, reference.caption)
-        vision_enabled = self.vision_enabled
         # Cùng mã vùng có thể xuất hiện trong hai PDF khác nhau, nên cache cần hash byte gốc.
-        file_hash = hashlib.sha256(document.content).hexdigest()
         fingerprint = (
             EXTRACTOR_VERSION,
             file_hash,
@@ -332,7 +364,7 @@ class ChartService:
                 if chart.sectors:
                     data = read_pie(chart.sectors)
                 elif chart.bars:
-                    data = read_bars(chart, result.lines, log_values=self.settings.chart_log_values)
+                    data = read_bars(chart, lines, log_values=log_values)
                 else:
                     data = ChartData(
                         status="unreadable",
@@ -348,20 +380,19 @@ class ChartService:
                     )
                     png = await asyncio.to_thread(
                         pdf_call,
-                        render_chart,
-                        document,
-                        page,
-                        chart.reference.bbox,
+                        crop,
                     )
                     # Thử OCR cho ảnh cột hoặc ứng viên vì hình học ở ảnh cắt có thể rõ hơn.
                     if not chart.bars and chart.reference.kind in ("bar", "candidate"):
                         # Với biểu đồ dạng ảnh, read_raster() nhận PNG và trả ChartData.
+                        if fallback_counts is not None:
+                            fallback_counts["ocr"] += 1
                         data = await asyncio.to_thread(
                             read_raster,
                             chart,
                             png,
                             self.settings.ocr_language,
-                            log_values=self.settings.chart_log_values,
+                            log_values=log_values,
                         )
                     # Vision hiện trả nhãn đơn; giữ dữ liệu cột nhóm để tránh mất tên chuỗi.
                     # Đầu vào — Kết quả thiếu dữ liệu và cờ Vision. Đầu ra — Kết quả dự phòng nếu phù hợp.
@@ -374,6 +405,8 @@ class ChartService:
                             "chart.vision: %s | Chuyển sang Vision LLM vì thiếu dữ liệu.",
                             reference.chart_id,
                         )
+                        if fallback_counts is not None:
+                            fallback_counts["vision"] += 1
                         fallback = await read_vision(self.settings, png, self.http)
                         known = {
                             point.label.casefold(): point.value
@@ -406,7 +439,7 @@ class ChartService:
             (perf_counter() - started) * 1000,
         )
         # Ghi nhãn, chuỗi và evidence khi được phép để truy ngược nguồn từng giá trị.
-        if self.settings.chart_log_values:
+        if log_values:
             for point in data.values:
                 logger.info(
                     "chart.point: %s | Nhãn %r, chuỗi %r, giá trị %s, đơn vị %r, nguồn giá trị %s.",

@@ -11,7 +11,10 @@ CAPTION = re.compile(
 HEADING = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?\s+|chapter\s+|section\s+)", re.IGNORECASE)
 
 
-def context_for(box: Box, lines: list[TextLine]) -> ChartContext:
+def context_for(
+    box: Box, lines: list[TextLine], caption_pattern=CAPTION, min_prose_length=35
+) -> ChartContext:
+    # Cho bảng truyền mẫu Table/Bảng để tái dùng ghép không gian với đúng loại caption.
     x0, y0, x1, y1 = box
     horizontal = [
         line
@@ -21,7 +24,7 @@ def context_for(box: Box, lines: list[TextLine]) -> ChartContext:
     captions = [
         line
         for line in horizontal
-        if CAPTION.search(line.text)
+        if caption_pattern.search(line.text)
         and (0 <= line.box[1] - y1 <= 90 or 0 <= y0 - line.box[3] <= 70)
     ]
     caption = min(
@@ -48,7 +51,9 @@ def context_for(box: Box, lines: list[TextLine]) -> ChartContext:
     prose = [
         line
         for line in horizontal
-        if len(line.text) >= 35 and line not in (caption, heading) and not CAPTION.search(line.text)
+        if len(line.text) >= min_prose_length
+        and line not in (caption, heading)
+        and not caption_pattern.search(line.text)
     ]
     before = [line.text for line in prose if 0 <= y0 - line.box[3] <= 135][-4:]
     after = [line.text for line in prose if 0 <= line.box[1] - y1 <= 135][:4]

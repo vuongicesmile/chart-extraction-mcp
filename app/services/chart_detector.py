@@ -110,9 +110,16 @@ def raster_groups(png: bytes) -> tuple[list[tuple[Box, ...]], tuple[int, int]]:
 # Thay đổi — Nhận cờ Vision để giữ ảnh có thể đọc bằng bộ xử lý dự phòng.
 # Đầu vào — Một trang, các dòng chữ và cờ Vision. Đầu ra — Danh sách DetectedChart.
 def detect(
-    page: pymupdf.Page, lines: list[TextLine], vision_enabled: bool = False
+    page: pymupdf.Page,
+    lines: list[TextLine],
+    vision_enabled: bool = False,
+    *,
+    drawings: list[dict] | None = None,
+    images: list[dict] | None = None,
 ) -> list[DetectedChart]:
-    drawings = page.get_drawings()
+    # Batch đã đọc nét và ảnh để đo coverage; MCP đọc lười khi chưa có hai danh sách.
+    drawings = page.get_drawings() if drawings is None else drawings
+    images = page.get_image_info() if images is None else images
     rects = [
         tuple(item[1])
         for drawing in drawings[:4000]
@@ -160,7 +167,7 @@ def detect(
         candidates.append((tuple(zone), plot, (), "pie", sectors))
     # Lọc kích thước trước để đếm đúng số ảnh có thể là biểu đồ và bỏ qua hình nhỏ.
     # Đầu vào — Hộp ảnh nhúng. Đầu ra — Các hộp từ 100×65 pt còn nằm trong trang.
-    image_boxes = [pymupdf.Rect(info["bbox"]) & page.rect for info in page.get_image_info()[:24]]
+    image_boxes = [pymupdf.Rect(info["bbox"]) & page.rect for info in images[:24]]
     image_boxes = [rect for rect in image_boxes if rect.width >= 100 and rect.height >= 65]
     for rect in image_boxes:
         box = tuple(rect)

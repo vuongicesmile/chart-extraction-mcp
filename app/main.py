@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.services.chart_service import ChartService
+from app.services.ingestion_http import register_ingestion
 from app.settings import Settings
 from app.tools import extract_chart, get_source, list_charts
 
@@ -56,6 +57,10 @@ def create_app(settings: Settings | None = None, transport=None):
     list_charts.register(mcp, service)
     extract_chart.register(mcp, service)
     get_source.register(mcp, service)
+
+    # Ingest dùng hợp đồng HTTP riêng, để danh sách ba MCP tool và xác thực chat giữ nguyên.
+    if settings.chart_enrichment_enabled:
+        register_ingestion(mcp, service)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_request: Request):

@@ -25,3 +25,12 @@ class Settings(BaseSettings):
     chart_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # Mặc định tắt vì caption và giá trị có thể là dữ liệu nhạy cảm. true → cho phép ghi nội dung.
     chart_log_values: bool = False
+
+    # Bật riêng cho ingest. Khóa nội bộ cho backend đã kiểm quyền gửi byte PDF.
+    chart_enrichment_enabled: bool = False
+    chart_ingestion_key: SecretStr | None = None
+    chart_vision_fallback_enabled: bool = False
+    # Giới hạn theo tài liệu và theo process để nhiều upload không làm cạn RAM/OCR.
+    chart_max_pages: int = Field(100, ge=1, le=2000)
+    chart_max_charts: int = Field(100, ge=1, le=2000)
+    chart_concurrency: int = Field(2, ge=1, le=8)
