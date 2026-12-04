@@ -190,3 +190,27 @@ Khi bảng dài, mỗi nhóm hàng sau vẫn có phần context và tên cột t
 Lượt bổ sung chú thích đối chiếu AST của 38 file Python với phiên bản trước, không có thay đổi cây cú pháp. Bài live gần nhất trước lượt chỉ thêm chú thích đạt 1 test trong 66,37 giây trên stack riêng. Các số đo 4 chunk bảng ở mục trước thuộc phiên bản trước khi lặp đầy đủ context; số chunk hiện phụ thuộc độ dài context và ngân sách, không cố định là 4.
 
 Tích hợp đã kiểm thử trên stack Docker biệt lập. UI local đang chạy tại cổng 3001 chưa được triển khai bản này. Cần build adapter, bật cấu hình ở cả hai service và re-index tài liệu cũ để số liệu bảng/chart có mặt trong index.
+
+## Bảng lồng trong ô bảng cha
+
+Enrichment 7.4 liên kết các bảng vector đã được PyMuPDF phát hiện nếu bbox bảng con nằm trọn trong một ô dữ liệu của bảng cha. Khi có nhiều tầng, ô chứa nhỏ nhất là cha trực tiếp. Hai ứng viên bằng diện tích gây mơ hồ sẽ được cảnh báo, không tự chọn quan hệ. Các bảng cạnh nhau không được nối chỉ vì có cùng header.
+
+`PDFTable` bổ sung `parent_table_id`, `parent_cell` (hàng dữ liệu/cột bắt đầu từ 0), `table_path` và `parent_context`. `source_rows` giữ ma trận nguyên văn để adapter còn khớp đúng text loader. `rows` của bảng cha giữ chữ ngoài vùng con và tham chiếu ID bảng con, tránh serialize lại số liệu con như dữ liệu của cha. Bản PDF gốc không bị sửa.
+
+Ví dụ bảng cha có `Region=North` và ô `Details` chứa bảng con `Product | USD`:
+
+```text
+Table path: p1-table-1 > p1-table-2
+Parent table p1-table-1, row 1, column Details
+Region: North
+
+| Product | USD |
+| --- | --- |
+| Aurora | 417 |
+```
+
+Mỗi nhóm hàng con lặp context hàng cha và header của chính nó. Nhiều tầng lồng nhau giữ context các tổ tiên theo thứ tự từ gốc. Metadata vector mã hóa đường dẫn và tọa độ ô thành chuỗi JSON để tương thích Chroma. Manifest toàn file vẫn giữ cả bảng cha lẫn con.
+
+Phạm vi hiện tại là bảng PDF có lưới vector mà detector tìm được riêng từng bảng. Bảng scan, bảng không kẻ đường, HTML table lồng, header phân cấp/ô gộp phức tạp hoặc bảng con tràn nhiều ô chưa được bảo đảm. Bảng lồng không được phát hiện riêng thì không có quan hệ cha–con để truyền vào chunk. Cần re-index PDF cũ để áp dụng phiên bản 7.4.
+
+Kiểm thử mới gồm PDF ReportLab có bảng lồng thật, quan hệ ba tầng, bảng độc lập không bị nhận nhầm, số liệu con không lặp ở cha và header/context lặp trong chunk con. Bộ mặc định có 39 test, gồm kiểm tra không đoán cha khi hai ô chứa mơ hồ. Bài live bổ sung upload bảng lồng, retrieval top-1 cùng context cha và re-index giữ ID; đạt 1 test trong 66,96 giây trên stack riêng.

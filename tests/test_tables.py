@@ -65,3 +65,107 @@ def test_header_crosses_page_only_with_continuation_and_matching_columns():
     assert results[1].headers == ["Product", "Stock", "USD"]
     assert results[1].rows == [["Aurora", "417", "26.75"], ["Nova", "", "15.75"]]
     assert any("p3-table" in warning for warning in warnings)
+
+
+def nested_pdf():
+    # Bảng con có lưới độc lập trong ô Details; Region=North thuộc hàng cha.
+    out = BytesIO()
+    canvas = Canvas(out, pagesize=(600, 600))
+    for x in (40, 180, 550):
+        canvas.line(x, 200, x, 500)
+    for y in (200, 460, 500):
+        canvas.line(40, y, 550, y)
+    for x, y, text in ((50, 475, "Region"), (190, 475, "Details"), (50, 420, "North")):
+        canvas.drawString(x, y, text)
+    for x in (210, 350, 510):
+        canvas.line(x, 260, x, 410)
+    for y in (260, 310, 360, 410):
+        canvas.line(210, y, 510, y)
+    for y, label, value in (
+        (380, "Product", "USD"),
+        (330, "Aurora", "417"),
+        (280, "Nova", "26.75"),
+    ):
+        canvas.drawString(220, y, label)
+        canvas.drawString(360, y, value)
+    canvas.save()
+    return out.getvalue()
+
+
+def test_nested_table_geometry_preserves_parent_and_child():
+    from app.services.pdf_tables import read_tables
+
+    # Kiểm PDF thật: không gán số liệu con vào ô dữ liệu cha sau khi chuẩn hóa.
+    with pymupdf.open(stream=nested_pdf()) as doc:
+        warnings = []
+        tables = read_tables(doc[0], doc[0].get_drawings(), warnings)
+    assert not warnings and len(tables) == 2
+    parent, child = tables
+    assert child.parent_table_id == parent.table_id and child.parent_cell == (0, 1)
+    assert child.table_path == [parent.table_id, child.table_id]
+    assert "Region: North" in child.parent_context
+    assert child.headers == ["Product", "USD"]
+    assert child.rows == [["Aurora", "417"], ["Nova", "26.75"]]
+    assert "417" not in str(parent.rows) and "417" in str(parent.source_rows)
+    assert child.table_id in parent.rows[0][1]
+
+
+def test_nested_parent_selection_and_multilevel_context():
+    from app.schemas.document import PDFTable
+    from app.services.pdf_tables import link_nested_tables
+
+    # Ba tầng hình học: chọn ô nhỏ nhất làm cha trực tiếp, giữ context từ cả hai tổ tiên.
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        tables = [
+            PDFTable(
+                table_id=name,
+                page=1,
+                header_page=1,
+                bbox=box,
+                headers=["Region", "Details"],
+                rows=[[value, ""]],
+            )
+            for name, box, value in (
+                ("root", (0, 0, 500, 500), "North"),
+                ("middle", (100, 100, 400, 400), "Warehouse A"),
+                ("leaf", (200, 200, 300, 300), "Aurora"),
+                ("separate", (510, 0, 590, 100), "South"),
+            )
+        ]
+        cells = {
+            "root": [[(0, 0, 50, 500), (50, 0, 500, 500)]],
+            "middle": [[(100, 100, 150, 400), (150, 100, 400, 400)]],
+        }
+        link_nested_tables(page, tables, cells, [])
+    assert tables[2].table_path == ["root", "middle", "leaf"]
+    assert "North" in tables[2].parent_context and "Warehouse A" in tables[2].parent_context
+    assert tables[3].parent_table_id is None
+
+
+def test_ambiguous_parent_is_reported_instead_of_guessed():
+    from app.schemas.document import PDFTable
+    from app.services.pdf_tables import link_nested_tables
+
+    # Hai bảng cha trùng vùng ô là dữ liệu mơ hồ, không được chọn theo thứ tự detector.
+    tables = [
+        PDFTable(
+            table_id=name,
+            page=1,
+            header_page=1,
+            bbox=box,
+            headers=["Name", "Data"],
+            rows=[["North", ""]],
+        )
+        for name, box in (
+            ("a", (0, 0, 500, 500)),
+            ("b", (0, 0, 500, 500)),
+            ("child", (100, 100, 200, 200)),
+        )
+    ]
+    cells = {name: [[(0, 0, 50, 500), (50, 0, 500, 500)]] for name in ("a", "b")}
+    warnings = []
+    with pymupdf.open() as doc:
+        link_nested_tables(doc.new_page(), tables, cells, warnings)
+    assert tables[2].parent_table_id is None
+    assert any("ambiguous parent cell" in warning for warning in warnings)

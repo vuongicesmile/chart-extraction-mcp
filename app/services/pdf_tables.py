@@ -38,6 +38,8 @@ def read_tables(page, drawings, warnings, tails=None):
     """Đọc ô theo hình học khi trang PDF còn mở và đang giữ khóa MuPDF."""
     # Tích lũy bảng hợp lệ riêng trên trang này, không dùng chung giữa tài liệu.
     result = []
+    # Giữ tọa độ ô dữ liệu để xác minh bảng con nằm trong ô nào.
+    cell_boxes = {}
     # Chụp trạng thái bảng cuối trang trước trước khi chuẩn bị trạng thái trang hiện tại.
     previous = list(tails or [])
     # Caller batch truyền list để theo dõi nối trang; caller độc lập có thể bỏ qua.
@@ -126,6 +128,9 @@ def read_tables(page, drawings, warnings, tails=None):
             # Dòng bắt đầu bằng dữ liệu như “Aurora | 417 | 26.75” không được dùng làm tên cột.
             warnings.append(f"{table_id}: first row resembles data; retained loader text.")
             continue
+        # Ánh xạ hàng dữ liệu về hình học; trang nối không header giữ cả hàng đầu.
+        offset = 0 if table.header.external or header_page != number else 1
+        cell_boxes[table_id] = [row.cells for row in table.rows[offset:]]
         # Header ngoài lưới phải được tính vào vùng nguồn của bảng hiện tại.
         if table.header.external and header_page == number:
             # Mở rộng bbox để nguồn bao gồm cả tên cột, không chỉ thân bảng.
@@ -153,5 +158,81 @@ def read_tables(page, drawings, warnings, tails=None):
         if tails is not None and page.rect.height - box.y1 < 110:
             # Lưu bản sao tên cột/context trong phạm vi PDF này, không lưu trạng thái toàn cục.
             tails.append(TableTail(number, header_page, list(headers), edges, context))
-    # Trả các bảng đã đọc được; bảng bị bỏ qua vẫn còn chữ gốc trong loader.
+    # Liên kết sau khi đã có tất cả bảng, không phụ thuộc thứ tự detector trả về.
+    link_nested_tables(page, result, cell_boxes, warnings)
     return result
+
+
+def link_nested_tables(page, tables, cell_boxes, warnings):
+    """Input: bảng + bbox ô; output: cập nhật quan hệ/rows, giữ source_rows để khớp loader."""
+    # So sánh vùng thật, không suy đoán quan hệ từ cùng caption hoặc tên cột.
+    by_id = {table.table_id: table for table in tables}
+    for child in tables:
+        candidates = []
+        box = pymupdf.Rect(child.bbox)
+        for parent in tables:
+            if parent is child or pymupdf.Rect(parent.bbox).get_area() <= box.get_area():
+                continue
+            for row, cells in enumerate(cell_boxes.get(parent.table_id, [])):
+                for column, cell in enumerate(cells):
+                    # Chỉ liên kết ô chứa trọn bbox con; hai bảng cạnh nhau không phải bảng lồng.
+                    if cell and pymupdf.Rect(cell).contains(box):
+                        candidates.append((pymupdf.Rect(cell).get_area(), parent, row, column))
+        if not candidates:
+            continue
+        candidates.sort(key=lambda entry: entry[0])
+        if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+            warnings.append(f"{child.table_id}: ambiguous parent cell; nesting not inferred.")
+            continue
+        # Ô nhỏ nhất là cha trực tiếp, hỗ trợ bảng có nhiều tầng lồng nhau.
+        _, parent, row, column = candidates[0]
+        child.parent_table_id, child.parent_cell = parent.table_id, (row, column)
+
+    # Chỉ lấy chữ ngoài bbox con trong ô cha để số liệu con không bị index thành dữ liệu cha.
+    words = page.get_text("words", sort=True)
+    for parent in tables:
+        children = [child for child in tables if child.parent_table_id == parent.table_id]
+        if not children:
+            continue
+        parent.source_rows = [list(row) for row in parent.rows]
+        for row, column in {child.parent_cell for child in children}:
+            nested = [child for child in children if child.parent_cell == (row, column)]
+            cell = pymupdf.Rect(cell_boxes[parent.table_id][row][column])
+            outside = []
+            for word in words:
+                center = (
+                    pymupdf.Rect(word[:4]).tl
+                    + (pymupdf.Rect(word[:4]).br - pymupdf.Rect(word[:4]).tl) / 2
+                )
+                if cell.contains(center) and not any(
+                    pymupdf.Rect(c.bbox).contains(center) for c in nested
+                ):
+                    outside.append(word[4])
+            # Giữ ghi chú trong ô và tham chiếu ID thay vì nhúng lại toàn bộ số liệu con.
+            parent.rows[row][column] = " ".join(outside + [f"[Table {c.table_id}]" for c in nested])
+
+    for child in tables:
+        chain = [child]
+        while chain[-1].parent_table_id:
+            chain.append(by_id[chain[-1].parent_table_id])
+        child.table_path = [table.table_id for table in reversed(chain)]
+        context = []
+        for descendant, parent in reversed(list(zip(chain, chain[1:], strict=False))):
+            row, column = descendant.parent_cell
+            # Lặp cả context tài liệu và các ô cùng hàng cha, trừ ô đang chứa bảng con.
+            context.extend(
+                f"Parent {key}: {value}"
+                for key, value in parent.context.model_dump().items()
+                if value
+            )
+            context.append(
+                f"Parent table {parent.table_id}, row {row + 1}, column {parent.headers[column]}"
+            )
+            context.extend(
+                f"{header}: {value}"
+                for i, (header, value) in enumerate(
+                    zip(parent.headers, parent.rows[row], strict=True)
+                )
+                if i != column
+            )
+        child.parent_context = "\n".join(context)

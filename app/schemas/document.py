@@ -42,6 +42,17 @@ class PDFTable(BaseModel):
     # Giữ chữ từng ô: ví dụ "001" hoặc "26.75" không bị ép kiểu làm mất biểu diễn.
     rows: list[list[str]]
 
+    # Ma trận nguyên văn dùng khớp loader; rows loại chữ bảng con sau khi liên kết chắc chắn.
+    source_rows: list[list[str]] | None = None
+    # Quan hệ trong cùng file/trang, chỉ tạo khi bbox con nằm trong đúng một ô dữ liệu cha.
+    parent_table_id: str | None = None
+    # Chỉ số hàng dữ liệu/cột bắt đầu từ 0, không tính hàng header.
+    parent_cell: tuple[int, int] | None = None
+    # Đường dẫn từ gốc đến bảng này giúp truy vết nhiều tầng, không coi ID là quyền truy cập.
+    table_path: list[str] = Field(default_factory=list)
+    # Ngữ cảnh các hàng tổ tiên được lặp vào text embedding, không chỉ lưu metadata.
+    parent_context: str = ""
+
 
 # Báo riêng phần quét và phần đọc được để giới hạn hoặc lỗi không biến thành kết quả đầy đủ.
 class EnrichedDocument(BaseModel):

@@ -14,7 +14,7 @@ import pytest
 # Dùng lại fixture ReportLab và fixture cột; không cần model Vision hay token nhà cung cấp.
 from conftest import bar_pdf
 from test_pie_chart import pie_pdf
-from test_tables import inventory_pdf
+from test_tables import inventory_pdf, nested_pdf
 
 
 def test_upload_index_retrieve_reindex_and_delete():
@@ -323,6 +323,32 @@ def test_upload_index_retrieve_reindex_and_delete():
                     if meta["file_id"] == tid and meta.get("content_type") == "table"
                 ]
                 assert sorted(copied) == sorted(table_hits)
+            # Bảng lồng phải vào index với context cha, không chỉ có trong manifest.
+            nested_id = upload(client, owner, "nested.pdf", nested_pdf())
+            nested_query = {
+                "collection_name": "file-" + nested_id,
+                "query": "North Aurora product USD 417",
+                "hybrid": False,
+                "k": 100,
+            }
+            nested_hits = search(nested_query)
+            child_hits = [
+                text
+                for meta, text in zip(
+                    nested_hits["metadatas"][0], nested_hits["documents"][0], strict=True
+                )
+                if meta.get("parent_table_id")
+            ]
+            assert child_hits and all(
+                "Region: North" in text and "| Product | USD |" in text for text in child_hits
+            )
+            assert sum("417" in text for text in nested_hits["documents"][0]) == 1
+            top = search({**nested_query, "k": 1})["documents"][0][0]
+            assert "417" in top and "Region: North" in top
+            client.post(
+                "/api/v1/retrieval/process/file", headers=owner, json={"file_id": nested_id}
+            ).raise_for_status()
+            assert set(search(nested_query)["ids"][0]) == set(nested_hits["ids"][0])
             assert client.delete(file_url, headers=owner).is_success
             assert client.get(file_url + "/charts", headers=owner).status_code == 404
             # Kiểm tra cả storage thật sau xóa, ACL API có thể che mất collection mồ côi.

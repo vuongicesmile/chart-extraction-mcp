@@ -6,7 +6,7 @@ from app.schemas.document import DocumentBlock
 from app.services.chart_service import EXTRACTOR_VERSION
 
 # Tăng khi thứ tự, nội dung hoặc ranh giới chunk thay đổi để backend làm mới index.
-ENRICHMENT_VERSION = f"{EXTRACTOR_VERSION}.3"
+ENRICHMENT_VERSION = f"{EXTRACTOR_VERSION}.4"
 
 
 # Đầu vào: Extraction có nguồn và budget ký tự. Đầu ra: chunks theo hàng với context lặp.

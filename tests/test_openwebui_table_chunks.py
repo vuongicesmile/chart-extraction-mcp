@@ -88,3 +88,24 @@ def test_table_context_repeated_with_every_row(tmp_path):
     assert all(all(value in chunk for value in context.values()) for chunk in chunks)
     assert meta["caption"] == context["caption"]
     assert "chunk_size_warning" in meta
+
+
+def test_nested_chunks_repeat_parent_context_without_flattening(tmp_path):
+    import pymupdf
+    from test_tables import nested_pdf
+
+    from app.services.pdf_tables import read_tables
+
+    module = table_tools(tmp_path)
+    with pymupdf.open(stream=nested_pdf()) as doc:
+        tables = read_tables(doc[0], doc[0].get_drawings(), [])
+        text = doc[0].get_text()
+    parent, child = tables
+    # Bảng cha khớp bằng source_rows nhưng chỉ serialize tham chiếu con.
+    left, right, content, _, _ = module.native_table(text, parent.model_dump(), 80)
+    assert right > left and "417" not in content
+    _, _, _, chunks, meta = module.native_table(text, child.model_dump(), 80)
+    assert len(chunks) == 2
+    assert all("Region: North" in chunk and "| Product | USD |" in chunk for chunk in chunks)
+    assert sum("417" in chunk for chunk in chunks) == 1
+    assert meta["parent_table_id"] == parent.table_id
